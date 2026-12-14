@@ -2,18 +2,17 @@
 
 ## Absorption along the line of sight
 
-**Done (experimental).** Grey continuum absorption from a user-supplied 3D α [cm⁻¹]:
-- The samples of each column are traversed from the observer side.
-- Each contribution is multiplied by exp(−τ_before)·(1−e^{−Δτ})/Δτ.
-- The total τ is returned.
-- Refined sub-cells interpolate α log-linearly.
-- The analytic slab tests cover both observer sides.
+**Done.**
+- Grey continuum absorption from a 3D α [cm⁻¹] (0.1.0).
+- EUV bound-free absorption by H I, He I and He II from their populations, `Opacity.bf_h_he` (0.4.0): Verner et al. (1996) cross sections at one wavelength, populations combined in the kernel, conservative sub-cell reconstruction (τ independent of the refinement).
 
 **Next steps:**
-1. **Opacity tables instead of 3D α.** A second `Response`-like table κ(T, nₑ), or a table per unit density with weights `nh`, `rho` or `nhi`, evaluated inside the kernel so that no 3D α array is needed. The natural first use is EUV absorption by H I / He I / He II photoionisation (σ_bf(λ)·n_HI…). The neutral fractions can come from bifrost-proto (`n1`, `nhe1`, …) or from an ionisation table.
-2. **Wavelength-dependent continuum.** Use κ(λ) across the line, which requires `lambda0`.
-3. **Line self-absorption.** This is a frequency-dependent τ(v) and needs one opacity per velocity bin. The per-column sample arrays already hold μ and σ, so it can be added as an optional branch of the spectrum loop, with a cost of O(n_samples × n_v) per column.
-4. **τ = 1 height maps**, alongside the contribution metrics.
+1. **Several wavelengths in one pass** (e.g. the AIA channels): read T, nₑ and the populations once and evaluate α_b = Σᵢ σᵢ,b·nᵢ per channel. This is where the populations path pays off; with a single λ, a precomputed 3D α costs the same.
+2. **Effective cross sections for a band**, weighted with the instrument response and a reference spectrum, documented as an approximation.
+3. **Populations from an ionisation table** (n_HI/n_H as a function of T, nₑ) when the simulation has none; for Bifrost runs without non-equilibrium H/He this is a model choice that must be explicit.
+4. **Wavelength-dependent continuum.** Use κ(λ) across the line, which requires `lambda0`.
+5. **Line self-absorption.** This is a frequency-dependent τ(v) and needs one opacity per velocity bin. The per-column sample arrays already hold μ and σ, so it can be added as an optional branch of the spectrum loop, with a cost of O(n_samples × n_v) per column.
+6. **τ = 1 height maps**, alongside the contribution metrics.
 
 ## Responses
 

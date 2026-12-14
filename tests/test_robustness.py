@@ -208,7 +208,7 @@ def test_kernel_matches_reference_with_default_faces(decreasing):
     lT = np.linspace(4.0, 7.0, 61)
     R = ts.Response.line(lT, 1e-24 * np.exp(-0.5 * ((lT - 5.3) / 0.2) ** 2), m_u=16.0)
     r = ts.synthesize(R, T, ne, v, nh=nh, coord=z, cube=False, metrics=True, refine_dlogT=0.05, n_sub_max=6)
-    M0, M1, M2, S = ref_column(
+    M0, M1, M2, S, _ = ref_column(
         R,
         T_col,
         ne_col,

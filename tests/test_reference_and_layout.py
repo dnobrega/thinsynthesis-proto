@@ -58,7 +58,7 @@ def test_kernel_matches_reference(los, refine):
     checked = 0
     for i in range(Tm.shape[0]):
         for j in range(Tm.shape[1]):
-            M0, M1, M2, _ = ref_column(
+            M0, M1, M2, _, _ = ref_column(
                 R,
                 Tm[i, j],
                 nem[i, j],

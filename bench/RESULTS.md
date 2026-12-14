@@ -12,6 +12,36 @@
 - **aia171**: the bifrost-proto AIA 171 response table as a `band` response;
 - **old**: `spectral_cube_fused.synthesize_fused` from spectral-cube-proto, the previous prototype (measured with 0.1.0).
 
+## Version 0.4.0: absorption
+
+Absorbers at 195.119 Å (`--absorb`). The snapshot has no non-equilibrium H/He populations (`do_hion = do_helium = 0`), so **synthetic** ones are built from n_H and T only to time the code paths: the τ and M0 they give have no physical meaning. `alpha` passes α = Σσᵢnᵢ as one 3D array; `pops` passes the three populations through `Opacity.bf_h_he`. Layout F, LOS z, best of three runs on a machine with background load (the 0.3.0 cases ran 0–5 % slower than in the table above):
+
+| case | absorption | time | of which velocity-axis pass | extra memory | absorber inputs |
+|---|---|---|---|---|---|
+| line (cube + moments) | none | 1.44 s | 0.28 s | 0.28 GB | — |
+| line | `alpha` | 1.57–1.64 s | 0.34 s | 0.29 GB | 0.47 GB |
+| line | `pops` | 1.68–1.73 s | 0.38 s | 0.31 GB | 1.42 GB |
+| moments only | none | 0.28 s | — | 0.02 GB | — |
+| moments only | `alpha` | 0.32 s | — | 0.03 GB | 0.47 GB |
+| moments only | `pops` | 0.38–0.39 s | — | 0.05 GB | 1.42 GB |
+| line, `conserve_density=True` | none | 1.53 s | 0.30 s | 0.28 GB | — |
+| moments only, `conserve_density=True` | none | 0.28 s | — | 0.02 GB | — |
+
+- Reading three populations instead of one α costs ~0.07 s more in moments-only mode; the kernel is limited by memory bandwidth there. With one wavelength, precomputing α is as fast and uses a third of the input memory; the populations path is for convenience, traceability and, later, several wavelengths in one pass.
+- Σ I·dv / Σ M0 stays 0.99999974 with absorption: the attenuation is applied to each contribution before the cube and the moments.
+
+**Effect of `conserve_density` on M0** (O VI-like line, ratios over the 99 % brightest columns):
+
+| comparison | median | 5–95 % | max | total |
+|---|---|---|---|---|
+| default refinement / no refinement | −0.12 % | −0.33 … −0.04 % | 0.9 % | −0.14 % |
+| conserve / plain, default refinement | −0.12 % | −0.35 … −0.04 % | 1.1 % | −0.14 % |
+| conserve / plain, `n_sub_max=64`, `refine_dlogT=0.01` | −0.20 % | −0.45 … −0.10 % | 1.2 % | −0.22 % |
+| plain: default / fine refinement | +0.05 % | 0 … +0.08 % | 0.1 % | +0.05 % |
+| conserve: default / fine refinement | +0.13 % | +0.09 … +0.18 % | 0.3 % | +0.13 % |
+
+On this snapshot the choice changes M0 by about 0.1–0.2 % (≤ 1.2 % per column), the same size as the refinement itself, so `conserve_density` stays off by default. Script: `cons_effect.py` in the 0.4.0 work notes; reproduce with `synthesize(..., cube=False)` and the options above.
+
 ## Version 0.3.0
 
 Same cases and method. Times and memory are unchanged with respect to 0.2.0 within the run-to-run scatter:

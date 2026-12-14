@@ -39,12 +39,32 @@ def ref_faces(z, dl=None):
 
 
 def ref_column(
-    R, Tc, nec, nhc, vc, z, dl, *, periodic, refine, dlogT, nsub_max, xi=0.0, side=1, unit="Mm", faces=None
+    R,
+    Tc,
+    nec,
+    nhc,
+    vc,
+    z,
+    dl,
+    *,
+    periodic,
+    refine,
+    dlogT,
+    nsub_max,
+    xi=0.0,
+    side=1,
+    unit="Mm",
+    faces=None,
+    absorbers=(),
+    conserve_density=False,
 ):
-    """Return (M0, M1, M2, samples) for one column. samples: list of (A, mu, sigma, z, w).
+    """Return (M0, M1, M2, samples, tau) for one column. samples: list of (A, mu, sigma, z, w).
 
     Cells span (fa, fb) = faces if given, else centre +- dl/2. A whole cell uses its own
-    values; sub-cells interpolate from the centre towards the neighbour on their side."""
+    values; sub-cells interpolate from the centre towards the neighbour on their side.
+    absorbers: list of (n_column, sigma); alpha = sum sigma n. In a refined cell each
+    absorber (and n_e, n_H if conserve_density) is rescaled so that the mean over the
+    sub-cells is the cell value. Contributions are attenuated towards the observer."""
     n = len(Tc)
     fa, fb = faces if faces is not None else ref_faces(z, dl)
     width = np.abs(fb - fa)
@@ -65,8 +85,10 @@ def ref_column(
     a_th = K_B_CGS / (R.m_u * AMU_G) / 1e10 if R.m_u else 0.0
     dirn = 1 if z[-1] > z[0] else -1
     samples = []
+    dtaus = []
     for k in range(n):
         nk = nsub[k]
+        geo = []
         for s in range(nk):
             pc = fa[k] + (fb[k] - fa[k]) * (s + 0.5) / nk
             off = (pc - z[k]) * dirn
@@ -80,13 +102,42 @@ def ref_column(
                     kn = k + 1 if k < n - 1 else 0
                     d = abs(z[kn] - z[k]) if k < n - 1 else wrap
                     f = min(off / d, 1.0)
-            T, ne, nh = (math.exp((1 - f) * math.log(q[k]) + f * math.log(q[kn])) for q in (Tc, nec, nhc))
+            geo.append((pc, kn, f))
+
+        def shape(q, k=k, geo=geo):
+            return [
+                q[k]
+                if f == 0
+                else math.exp((1 - f) * math.log(max(q[k], 1e-300)) + f * math.log(max(q[kn], 1e-300)))
+                for _, kn, f in geo
+            ]
+
+        def conserved(q, k=k, nk=nk, shape=shape):
+            prof = shape(q)
+            tot = sum(prof)
+            return [x * q[k] * nk / tot if tot > 0 else 0.0 for x in prof]
+
+        Ts = shape(Tc)
+        nes = conserved(nec) if conserve_density else shape(nec)
+        nhs = conserved(nhc) if conserve_density else shape(nhc)
+        als = [0.0] * nk
+        for col, sig in absorbers:
+            for s, x in enumerate(conserved(col)):
+                als[s] += sig * x
+        for s, (pc, kn, f) in enumerate(geo):
             v = -side * ((1 - f) * vc[k] + f * vc[kn])
             w = width[k] / nk
-            A = ne * nh * ref_response(R, T, ne) * w * ucm
-            samples.append((A, v, math.sqrt(a_th * T + xi**2), pc, w))
+            A = nes[s] * nhs[s] * ref_response(R, Ts[s], nes[s]) * w * ucm
+            samples.append([A, v, math.sqrt(a_th * Ts[s] + xi**2), pc, w])
+            dtaus.append(als[s] * w * ucm)
+    order = range(len(samples)) if side * dirn < 0 else range(len(samples) - 1, -1, -1)  # from the observer
+    tau = 0.0
+    for q in order:
+        dt = dtaus[q]
+        samples[q][0] *= math.exp(-tau) * (-math.expm1(-dt) / dt if dt > 0 else 1.0)
+        tau += dt
     S = np.array(samples)
     M0 = S[:, 0].sum()
     M1 = (S[:, 0] * S[:, 1]).sum() / M0
     M2 = math.sqrt((S[:, 0] * (S[:, 2] ** 2 + S[:, 1] ** 2)).sum() / M0 - M1**2)
-    return M0, M1, M2, S
+    return M0, M1, M2, S, tau

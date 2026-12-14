@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0
+
+EUV continuum absorption by hydrogen and helium.
+
+**Added**
+- `Opacity.bf_h_he(wavelength_A, n_HI=..., n_HeI=..., n_HeII=..., omit=...)`: bound-free absorption from the ground states of H I, He I and He II, with the Verner et al. (1996) fits, passed as `synthesize(..., opacity=...)`. The cross sections are computed once in Python; the kernel combines up to three populations per sample, so no 3D α is built. Every species with σ > 0 must be given or explicitly omitted. `Opacity.grey(alpha)` wraps a given α.
+- `sigma_bf_cm2(wavelength_A, species)` and `edge_wavelength_A(species)`.
+- `info` records `opacity_model`, `opacity_species`, `opacity_wavelength_A`, `opacity_sigma_<species>_cm2` and `opacity_omitted` (scalars, saved as HDF5 attributes).
+- `conserve_density=False`: optionally rescale the refined nₑ and n_H so that each cell keeps its content.
+- `bench/bench.py --absorb {alpha,pops}` and `--conserve`.
+
+**Changed**
+- Refined sub-cells reconstruct absorbers conservatively: the log-linear shape of each population (or of α) is rescaled so that the cell keeps n·Δs, and σ is applied after. τ now equals Σₖ αₖΔsₖ exactly and does not depend on the refinement; before, log-linear α could change the column of a transition-region cell by a factor ~2. This also applies to `alpha=`.
+- Attenuation factor computed as −expm1(−Δτ)/Δτ (no small-Δτ branch).
+- Each absorber population is validated on its own (finite, ≥ 0).
+
 ## 0.3.0
 
 Changes after a review of 0.2.0.

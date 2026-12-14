@@ -11,6 +11,7 @@ import numpy as np
 
 from . import _kernels as K
 from .constants import AMU_G, C_KMS, K_B_CGS, LENGTH_UNITS
+from .opacity import Opacity
 from .response import WEIGHTS, Response
 
 AXES = {"x": 0, "y": 1, "z": 2}
@@ -183,6 +184,7 @@ def synthesize(
     rho=None,
     grph=None,
     alpha=None,
+    opacity=None,
     length_unit="Mm",
     observer_side=+1,
     periodic=None,
@@ -202,6 +204,7 @@ def synthesize(
     refine=True,
     refine_dlogT=0.05,
     n_sub_max=8,
+    conserve_density=False,
     band_frac=1e-3,
     # metrics
     metrics=False,
@@ -220,7 +223,13 @@ def synthesize(
     v  : velocity component along the LOS axis [km/s] (needed for kind='line')
     nh : hydrogen density [cm^-3], or give ``rho`` [g cm^-3] and ``grph`` [g per H atom]
          instead (n_H = rho/grph, computed on the fly). Needed by weights 'ne_nh' and 'nh'.
-    alpha : optional absorption coefficient [cm^-1] (grey continuum, experimental)
+    alpha : optional absorption coefficient [cm^-1] (grey continuum)
+    opacity : optional ``Opacity`` (e.g. ``Opacity.bf_h_he(195.119, n_HI=..., n_HeI=...,
+        n_HeII=...)``): alpha = sum_i n_i sigma_i is formed inside the kernel from the
+        populations, without a 3D alpha array. Exclusive with ``alpha``.
+        Absorption: every sample adds dtau = alpha ds, emitting or not; each contribution
+        is attenuated by exp(-tau in front) * (1 - exp(-dtau)) / dtau, before the moments,
+        the cube and the metrics. ``tau`` returns the total optical depth.
 
     Geometry
     --------
@@ -261,8 +270,12 @@ def synthesize(
     ----------
     refine : split cells where log10 T jumps by more than refine_dlogT between neighbours
         (and the jump overlaps the response band), into up to n_sub_max sub-cells with
-        log-linear T, n_e, n_H, alpha and linear v. Each cell keeps its own width, so the
-        integral equals the plain cell-centred sum when the fields are smooth.
+        log-linear T, n_e, n_H and absorbers, and linear v. Each cell keeps its own width.
+        Absorbers are always reconstructed conservatively: the log-linear sub-cell profile
+        is rescaled so that each cell keeps its content n_k dl_k, so tau does not depend on
+        the refinement.
+    conserve_density : apply the same conservative rescaling to n_e and n_H in the
+        emission (default False: plain log-linear sub-cell values, as before 0.4.0)
 
     Metrics
     -------
@@ -284,6 +297,20 @@ def synthesize(
     nh = _check_3d("nh", nh, shape)
     rho = _check_3d("rho", rho, shape)
     alpha = _check_3d("alpha", alpha, shape)
+    if opacity is not None and alpha is not None:
+        raise ValueError("give either alpha or opacity, not both")
+    if alpha is not None:
+        opacity = Opacity.grey(alpha)
+    if opacity is not None and not isinstance(opacity, Opacity):
+        raise TypeError("opacity must be a thinsynthesis.Opacity")
+    absorbers = (
+        [_check_3d(f"population of {sp}", a, shape) for sp, a in zip(opacity.species, opacity.populations)]
+        if opacity is not None
+        else []
+    )
+    sig_ab = np.zeros(3)
+    sig_ab[: len(absorbers)] = opacity.sigma_cm2 if opacity is not None else ()
+    has_abs = opacity is not None
 
     _validate_options(
         observer_side,
@@ -385,7 +412,7 @@ def synthesize(
     plv, pl = new_map(metrics)
     phv, ph = new_map(metrics)
     fbv, fb_map = new_map(metrics)
-    tav, ta = new_map(alpha is not None)
+    tav, ta = new_map(has_abs)
     use_band = bool(metrics) and z_band is not None
     z1, z2 = (float(z_band[0]), float(z_band[1])) if use_band else (0.0, 0.0)
 
@@ -395,11 +422,13 @@ def synthesize(
             P(ne),
             P(nh_arr),
             P(v),
-            P(alpha),
+            *(P(absorbers[a]) if a < len(absorbers) else K_DUMMY for a in range(3)),
             ne is not None,
             nh_arr is not None,
             v is not None,
-            alpha is not None,
+            len(absorbers),
+            sig_ab,
+            bool(conserve_density),
             nh_scale,
             WEIGHTS.index(response.weight),
             ll,
@@ -497,11 +526,15 @@ def synthesize(
     wl = None
     if do_cube and response.lambda0:
         wl = (response.lambda0 * (1.0 + v_axis.astype(np.float64) / C_KMS)).astype(np.float64)
+    if has_abs and not absorbers:  # every cross section is 0 at this wavelength: tau = 0
+        ta[...] = np.where(np.isnan(M0), np.nan, 0.0)
     n_invalid = int(np.count_nonzero(np.isnan(M0)))
     info = {
         "response": response.name,
         "kind": response.kind,
         "lambda0": response.lambda0,
+        "conserve_density": bool(conserve_density),
+        **(opacity.info() if has_abs else {}),
         "weight": response.weight,
         "units": f"[{response.units or 'R'}]{WEIGHT_UNITS[response.weight]} (M0)",
         "length_unit": length_unit,

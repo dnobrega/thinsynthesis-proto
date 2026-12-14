@@ -16,7 +16,7 @@ Everything that runs per cell runs in a single Numba kernel, one column at a tim
 - analytic moments;
 - spectrum;
 - contribution-height metrics;
-- optional absorption.
+- optional continuum absorption: a given α, or EUV photoionisation of H I, He I and He II.
 
 No 3D temporary arrays are created.
 
@@ -55,7 +55,7 @@ Each column then gives:
 | `M2` | √(Σ ε·dl·(σ² + v_D²) / M0 − M1²), the width [km/s] | a velocity `v` is passed |
 | `I`, `v`, `wavelength` | spectral cube Σ ε·dl·φ(v; v_D, σ) [M0 units per km/s] on the velocity axis `v` | `kind="line"` and `cube=True` |
 | `z_peak`, `z_mean`, `z_lo`, `z_hi`, `frac_band` | where along the LOS the signal comes from | `metrics=True` |
-| `tau` | total optical depth | `alpha` is passed |
+| `tau` | total optical depth | `alpha` or `opacity` is passed |
 
 - v_D = −observer_side · v is the Doppler velocity, positive for a redshift.
 - σ² = k_B T/m + ξ² + σ_instr² is the Gaussian width. Its thermal part needs the ion mass `m_u`, so it exists only for lines.
@@ -188,12 +188,13 @@ For another LOS, pass `los="x"` with `coord=x` and the matching velocity `u_x`.
 | hydrogen density | `nh`, or `rho` with `grph` (n_H = ρ/grph is computed on the fly) | cm⁻³; g cm⁻³ and g |
 | velocity along the LOS axis | `v` | km s⁻¹ |
 | absorption coefficient (optional) | `alpha` | cm⁻¹ |
+| absorber populations (optional) | `opacity=Opacity.bf_h_he(λ, n_HI=…, n_HeI=…, n_HeII=…)` | Å; cm⁻³ |
 | LOS cell centres, and faces or widths | `coord`, and optionally `faces` (n+1 values) or `dl` | `length_unit`: `"Mm"` (default), `"km"` or `"cm"` |
 
 - **Memory layout.** 3D inputs can be C-ordered, F-ordered or strided views (slices, transposes), in float32 or float64. They are never copied or modified. Outputs follow the layout of `T`: F in gives F out, as bifrost-proto expects. Internally the kernel parallelises over the transverse axis with the largest stride and reads tiles of 64 columns along contiguous memory.
 - **Observer and sign.** The observer sits at the `observer_side` end of the LOS axis. The default `+1` means above the box for `los="z"` with z pointing up. The Doppler velocity is v_D = −observer_side · v, so v_D > 0 is a redshift. The cube and M1 use the same sign.
 - **Cells.** Cell k spans its two faces. By default the faces are the midpoints between centres, and the end cells are mirrored, so the widths equal |∇coord|. On a stretched grid a cell is then not symmetric about its centre, and the faces, not the centre, fix the sub-cell positions and the contribution metrics. You can pass your own `faces` (for example the staggered grid of the simulation), or `dl`, in which case cells are centre ± dl/2; on stretched grids such cells overlap or leave gaps, so `faces` is preferred.
-- **Integration rule.** The rule is cell-centred: every cell contributes ε·dl with its own values and width. **Refinement** is triggered by jumps in log₁₀T between neighbouring cells that exceed `refine_dlogT` (0.05 dex) and overlap the response temperature band. Such a cell is split into ⌈jump/refine_dlogT⌉ sub-cells, at most `n_sub_max`. Inside the sub-cells, T, nₑ, n_H and α are interpolated log-linearly and v linearly. The criterion is in dex per cell, so it does not depend on the length unit or the grid stretching. The sub-cells split the cell between its faces, each sample is taken at the sub-cell midpoint (interpolated from the centre towards the neighbour on that side), and the widths add up to dl, so a smooth atmosphere gives the same integral with or without refinement. Neighbours wrap around for x/y (`periodic` defaults to True for those axes); across the periodic boundary the centre-to-centre distance is taken from the faces (last centre to its outer face plus first outer face to first centre), so the result does not depend on where the periodic array starts.
+- **Integration rule.** The rule is cell-centred: every cell contributes ε·dl with its own values and width. **Refinement** is triggered by jumps in log₁₀T between neighbouring cells that exceed `refine_dlogT` (0.05 dex) and overlap the response temperature band. Such a cell is split into ⌈jump/refine_dlogT⌉ sub-cells, at most `n_sub_max`. Inside the sub-cells, T, nₑ and n_H are interpolated log-linearly and v linearly. Absorbers (α or each population) take the same log-linear shape, rescaled per cell so that the sub-cells hold exactly the cell content nₖ·Δsₖ (see *Absorption*). `conserve_density=True` applies the same rescaling to nₑ and n_H in the emission. The criterion is in dex per cell, so it does not depend on the length unit or the grid stretching. The sub-cells split the cell between its faces, each sample is taken at the sub-cell midpoint (interpolated from the centre towards the neighbour on that side), and the widths add up to dl, so a smooth atmosphere gives the same integral with or without refinement. Neighbours wrap around for x/y (`periodic` defaults to True for those axes); across the periodic boundary the centre-to-centre distance is taken from the faces (last centre to its outer face plus first outer face to first centre), so the result does not depend on where the periodic array starts.
 - **Response tables.** The table is either R(T), with shape (n_T,), or R(nₑ, T), with shape (n_ne, n_T); pass `order="T_ne"` for the transposed layout. The orientation is **never guessed from the shape**: square tables, such as the 101×101 CHIANTI ones, would be ambiguous. Axes can be uniform (constant-time index guess) or non-uniform (binary search); in both cases the bounds and the interpolation weights use the tabulated nodes, so float32 axes from IDL are reproduced exactly at every node. Negative values are rejected. Beyond the axes, R is 0 outside T and nₑ is clamped by default; both can be changed with `T_outside` and `ne_outside` (`"zero"` or `"clamp"`). The density weight is `weight=`:
   - `"ne_nh"` (default) for lines and instruments;
   - `"ne2"`;
@@ -207,8 +208,20 @@ For another LOS, pass `los="x"` with `coord=x` and the matching velocity `u_x`.
   - M0, M1 and M2 are computed analytically from the contributions, so they never depend on `dv`.
 - **Velocity axis.** With the default `v_range=None`, a first moments-only pass finds, column by column, the velocity extent (centroid ± k_sigma·σ) of every contribution the cube will receive, so no emission falls outside the axis, whatever the table policy or the density weight. It adds about the cost of a moments-only run. Giving `v_range` skips it. `max_cube_gb` (8 by default) stops a cube that would be too large before it is allocated; it bounds the cube array only, so the peak also includes the per-thread scratch of the kernel (a few MB) and, with `crop_copy=True`, the cropped copy while the full cube still exists. `crop_rel` trims the empty ends of the axis, ignoring invalid (NaN) columns; the result is a view of the full buffer unless `crop_copy=True`.
 - **Spectral units.** `res.I` is per km/s. `res.I_lambda()` returns it per unit of `lambda0` (I_λ = I_v·c/λ₀, a new array).
-- **Invalid inputs.** Options are validated before any computation. Cell values are checked before any floor, logarithm or interpolation: T must be finite and > 0, nₑ, n_H and α finite and ≥ 0, and v finite. A column with any other value gives NaN in all its outputs (maps, cube, metrics, τ), with or without refinement, and does not affect the others; `res.info["n_invalid_columns"]` counts them. `ne` may be omitted (`None`) only for an R(T) table with weight `"nh"` or `"none"`.
-- **Absorption (experimental).** If `alpha` (cm⁻¹) is given, each contribution is attenuated by exp(−τ) towards the observer. The attenuation is exact for a source that is constant inside the sample: (1−e^{−Δτ})/Δτ. It is a grey continuum, the same at every velocity, and `res.tau` returns the total optical depth. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- **Invalid inputs.** Options are validated before any computation. Cell values are checked before any floor, logarithm or interpolation: T must be finite and > 0, nₑ, n_H, α and every absorber population finite and ≥ 0 (each population is checked on its own), and v finite. A column with any other value gives NaN in all its outputs (maps, cube, metrics, τ), with or without refinement, and does not affect the others; `res.info["n_invalid_columns"]` counts them. `ne` may be omitted (`None`) only for an R(T) table with weight `"nh"` or `"none"`.
+- **Absorption.** A continuum opacity α [cm⁻¹], the same at every velocity of the line, attenuates each contribution towards the observer. Every sample adds Δτ = α·Δs, whether it emits or not, and each contribution is multiplied by exp(−τ in front)·(1−e^{−Δτ})/Δτ, which is exact for a source constant inside the sample. The attenuation is applied before the moments, the cube, the velocity axis and the metrics; `res.tau` is the total optical depth. Two ways to give α (exclusive):
+  - `alpha=`: a 3D α in cm⁻¹ (grey continuum).
+  - `opacity=Opacity.bf_h_he(wavelength_A, n_HI=…, n_HeI=…, n_HeII=…)`: bound-free absorption from the ground states of H I, He I and He II, α = Σᵢ σᵢ(λ)·nᵢ. The cross sections are the Verner et al. (1996, ApJ 465, 487) fits, evaluated once at `wavelength_A`; the populations are combined inside the kernel, so no 3D α is built. Every species with σ > 0 at that wavelength must be given or listed in `omit=` (e.g. `omit=("HeI", "HeII")` for H I alone), so an H-only result is never taken for H + He. Edges: H I 911.7 Å, He I 504.2 Å, He II 227.8 Å; He II absorbs at 193–211 Å but not at 284 or 304 Å. `res.info` records the model, the wavelength and the three cross sections. With bifrost-proto, n_HI = `n1` (H ground level), n_HeI = `nhe1`, n_HeII = `nhe2`. Only these three continua are included: no other continua, no line opacity, no stimulated emission or scattering.
+
+  ```python
+  from thinsynthesis import Opacity, Response, synthesize
+
+  op = Opacity.bf_h_he(195.119, n_HI=d.n1, n_HeI=d.nhe1, n_HeII=d.nhe2)
+  res = synthesize(fe12, T, ne, v, nh=nh, coord=z, opacity=op)
+  res.M0, res.tau, res.info["opacity_sigma_HeI_cm2"]
+  ```
+
+  **Refined cells conserve the absorbers.** The simulation gives one value per cell, so the column of each absorber in the cell, nᵢ,ₖ·Δsₖ, is what is known. Refinement only decides where inside the cell that content sits: each population (or α) takes the log-linear shape towards the neighbour and is rescaled so that its sub-cells add up to nᵢ,ₖ·Δsₖ exactly, and σ is applied after. τ therefore does not depend on `refine`, `refine_dlogT` or `n_sub_max` (it equals Σₖ αₖΔsₖ), while the order inside the cell is kept: in a transition-region cell, emission on the hot side and H I on the cold side. Plain log-linear interpolation would not conserve it: a cell with neighbours ×100 and ÷100 would hold about twice its column.
 
 ## Validation
 
@@ -217,7 +230,8 @@ The test suite (`pytest`) covers:
   - an isothermal column (M0, M1, M2 and the moments of the cube);
   - an exponential T(z) with refinement;
   - a decreasing coordinate;
-  - a uniform slab with absorption, observed from both sides;
+  - a uniform slab with absorption, observed from both sides, and the optically thin and thick limits;
+  - H/He absorption: Verner cross sections against a reference table and at the edges, the 193 Å slab (τ = 0.20214904, emission ratio 0.90540545) by both paths, a He I/He II pair at 303.78 Å, a cold screen in front of or behind an emitting layer, τ independent of the refinement on a transition region, and σ = 0 giving back the thin result;
   - contribution quantiles and band fractions on stretched grids;
   - bin-integrated profiles against exact `erf` integrals, and Σ I·dv = M0 for any `dv`.
 - **A slow, independent pure-Python reference** run on random stretched boxes, with and without refinement, for x, y and z.

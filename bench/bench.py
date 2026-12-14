@@ -22,6 +22,27 @@ from timeit import default_timer as timer
 
 import numpy as np
 import psutil
+from numba import njit, prange
+
+
+@njit(parallel=True, cache=True)
+def _synthetic_absorbers(T, nh, sig, o0, o1, o2):
+    """Synthetic H I / He I / He II populations from n_H and T, written in place (no 3D
+    temporaries, so the RSS baseline stays clean): into o0, o1, o2 if sig[0] < 0, else
+    alpha = sum sig_i n_i into o0 (o1, o2 unused)."""
+    for i in prange(T.size):
+        t = T[i]
+        fHeI = 1.0 / (1.0 + (t / 2.5e4) ** 6)
+        n_hi = nh[i] / (1.0 + (t / 1.5e4) ** 6)
+        n_hei = 0.085 * nh[i] * fHeI
+        n_heii = 0.085 * nh[i] * (1.0 - fHeI) / (1.0 + (t / 8.0e4) ** 6)
+        if sig[0] < 0.0:
+            o0[i] = n_hi
+            o1[i] = n_hei
+            o2[i] = n_heii
+        else:
+            o0[i] = sig[0] * n_hi + sig[1] * n_hei + sig[2] * n_heii
+
 
 MONITOR = """
 import sys, threading, psutil
@@ -55,6 +76,8 @@ def main():
     ap.add_argument("--old", default=None)
     ap.add_argument("--save", default=None)
     ap.add_argument("--profile", default="bin")
+    ap.add_argument("--absorb", default="none", choices=["none", "alpha", "pops"])
+    ap.add_argument("--conserve", action="store_true", help="conserve_density=True")
     a = ap.parse_args()
 
     L = lambda n: np.load(os.path.join(a.cache, n + ".npy"))
@@ -67,6 +90,25 @@ def main():
     coord = g["z"] if a.los == "z" else g["x"]
     dl = np.abs(np.gradient(coord))
     ln, lT, G = tr_line()
+
+    # Absorbers at 195.119 A. This snapshot has no non-equilibrium H/He populations
+    # (do_hion = do_helium = 0), so SYNTHETIC ones are built from n_H and T: they are only
+    # meant to time the absorption paths, not for physical conclusions.
+    extra = {}
+    if a.absorb != "none":
+        n_buf = 3 if a.absorb == "pops" else 1
+        bufs = [np.empty_like(T) for _ in range(n_buf)]  # same memory order as T
+        sig = np.array([ts.sigma_bf_cm2(195.119, sp) for sp in ("HI", "HeI", "HeII")])
+        if a.absorb == "pops":
+            sig[:] = -1.0  # write the populations themselves
+        flat = lambda x: x.reshape(-1, order="A")
+        _synthetic_absorbers(flat(T), flat(nh), sig, *(flat(b) for b in bufs + bufs[:1] * (3 - n_buf)))
+        if a.absorb == "pops":
+            extra["opacity"] = ts.Opacity.bf_h_he(195.119, n_HI=bufs[0], n_HeI=bufs[1], n_HeII=bufs[2])
+        else:
+            extra["alpha"] = bufs[0]
+    if a.conserve:
+        extra["conserve_density"] = True
 
     if a.case in ("line", "moments"):
         R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=1031.912, name="O VI-like")
@@ -83,6 +125,7 @@ def main():
             dv=1.0,
             crop_rel=1e-6,
             profile=a.profile,
+            **extra,
         )
     elif a.case == "aia171":
         from bifrost_proto.responses import InstrumentResponseTable
@@ -91,7 +134,9 @@ def main():
         R = ts.Response.band(
             t.logt, np.asarray(t.table), t.logne, ne_outside="zero", units="DN cm5 s-1 pix-1", name="aia171"
         )
-        run = lambda T, ne, nh, v: ts.synthesize(R, T, ne, nh=nh, los=a.los, coord=coord, dl=dl, refine=False)
+        run = lambda T, ne, nh, v: ts.synthesize(
+            R, T, ne, nh=nh, los=a.los, coord=coord, dl=dl, refine=False, **extra
+        )
     elif a.case == "old":
         sys.path.insert(0, a.old)
         import spectral_cube_fused as sf
@@ -107,7 +152,19 @@ def main():
     sl = [slice(0, 8)] * 3
     sl[ax] = slice(None)
     lay = np.asfortranarray if a.order == "F" else np.ascontiguousarray
+    full_extra = dict(extra)  # warm-up with sliced absorbers, then restore the full ones
+    if "alpha" in extra:
+        extra["alpha"] = lay(extra["alpha"][tuple(sl)])
+    if "opacity" in extra:
+        extra["opacity"] = ts.Opacity.bf_h_he(
+            195.119,
+            **{
+                f"n_{sp}": lay(p[tuple(sl)])
+                for sp, p in zip(("HI", "HeI", "HeII"), full_extra["opacity"].populations)
+            },
+        )
     run(*(lay(x[tuple(sl)]) for x in (T, ne, nh, v)))  # JIT warm-up with the SAME layout
+    extra.update(full_extra)
     gc.collect()
 
     # peak RSS sampled by a separate process during the run only
@@ -125,6 +182,8 @@ def main():
     peak = int(mon.communicate("stop\n")[0].strip())
     res = {
         "case": a.case,
+        "absorb": a.absorb,
+        "conserve_density": a.conserve,
         "order": a.order,
         "los": a.los,
         "time_s": round(dt, 3),

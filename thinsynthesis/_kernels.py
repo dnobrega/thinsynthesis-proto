@@ -35,6 +35,29 @@ def _safe_log(x):
     return math.log(max(x, TINY))
 
 
+@njit(fastmath=FM, cache=True)
+def _loglin(xk, xn, f):
+    """Log-linear interpolation between a cell value and a neighbour (f = 0 -> xk)."""
+    if f == 0.0:
+        return xk
+    return math.exp((1.0 - f) * _safe_log(xk) + f * _safe_log(xn))
+
+
+@njit(fastmath=FM, cache=True)
+def _cons_factor(col, k, fsub, knsub, nk):
+    """Factor that rescales the log-linear sub-cell profile of cell k so that its mean over
+    the nk equal sub-cells is exactly col[k] (the cell content is conserved)."""
+    xk = col[k]
+    if not (xk > 0.0):
+        return 0.0
+    acc = 0.0
+    for s in range(nk):
+        acc += _loglin(xk, col[knsub[s]], fsub[s])
+    if not (acc > 0.0):  # cannot happen for xk > 0 (f <= 1/2 inside a cell); keep the shape
+        return 1.0
+    return xk * nk / acc
+
+
 # ----------------------------------------------------------------------------- table
 @njit(fastmath=FM, cache=True)
 def _locate(x, axis, uniform, x0, inv_d, mode):
@@ -120,11 +143,15 @@ def synth_kernel(
     NE,
     NH,
     V,
-    AL,  # (n1, n2, nlos) views; NH/V/AL may be dummies
+    AB0,
+    AB1,
+    AB2,  # (n1, n2, nlos) views; NE/NH/V/AB* may be dummies
     has_ne,
     has_nh,
     has_v,
-    has_al,
+    nab,  # number of absorbers in AB0..AB2 (0..3)
+    sig_ab,  # (3,) cross section of each absorber [cm^2]; 1 for a plain alpha [cm^-1]
+    cons_dens,  # sub-cells: rescale n_e and n_H so that each cell keeps its content
     nh_scale,
     wmode,
     ll,
@@ -198,7 +225,10 @@ def synth_kernel(
         bne = np.empty((JB, nlos) if has_ne else (1, 1), dtype=NE.dtype)
         bnh = np.empty((JB, nlos) if has_nh else (1, 1), dtype=NH.dtype)
         bv = np.empty((JB, nlos) if has_v else (1, 1), dtype=V.dtype)
-        bal = np.empty((JB, nlos) if has_al else (1, 1), dtype=AL.dtype)
+        bab = np.empty((3, JB, nlos) if nab > 0 else (1, 1, 1))
+        fsub = np.empty(nsub_max)
+        knsub = np.empty(nsub_max, dtype=np.int64)
+        fac_ab = np.ones(3)
         lnT = np.empty(nlos)
         lne = np.empty(nlos)
         nsub = np.ones(nlos, dtype=np.int64)
@@ -224,8 +254,12 @@ def synth_kernel(
                 _gather(NH, i, j0, nb, bnh, inner_los)
             if has_v:
                 _gather(V, i, j0, nb, bv, inner_los)
-            if has_al:
-                _gather(AL, i, j0, nb, bal, inner_los)
+            if nab > 0:
+                _gather(AB0, i, j0, nb, bab[0], inner_los)
+            if nab > 1:
+                _gather(AB1, i, j0, nb, bab[1], inner_los)
+            if nab > 2:
+                _gather(AB2, i, j0, nb, bab[2], inner_los)
 
             for jj in range(nb):
                 j = j0 + jj
@@ -241,8 +275,9 @@ def synth_kernel(
                         bad = True
                     if has_nh and not (math.isfinite(bnh[jj, k]) and bnh[jj, k] >= 0.0):
                         bad = True
-                    if has_al and not (math.isfinite(bal[jj, k]) and bal[jj, k] >= 0.0):
-                        bad = True
+                    for a in range(nab):  # each absorber on its own: no compensation
+                        if not (math.isfinite(bab[a, jj, k]) and bab[a, jj, k] >= 0.0):
+                            bad = True
                     if has_v and not math.isfinite(bv[jj, k]):
                         bad = True
                     lnT[k] = _safe_log(t)
@@ -264,9 +299,12 @@ def synth_kernel(
                             nsub[kn] = max(nsub[kn], m)
 
                 # ---- samples. Cell k spans the faces [fa[k], fb[k]] (coordinate values) and is
-                # split into nsub[k] equal sub-cells. A whole cell uses its own values; a
-                # sub-cell interpolates (log-linear T, n_e, n_H, alpha; linear v) from the
-                # cell centre towards the neighbour on its side, at the sub-cell midpoint.
+                # split into nsub[k] equal sub-cells. A whole cell uses its own values. A
+                # sub-cell takes the shape of a log-linear profile (linear for v) from the cell
+                # centre towards the neighbour on its side, at the sub-cell midpoint. Absorbers
+                # (and n_e, n_H if cons_dens) are then rescaled per cell so that the sub-cells
+                # hold exactly the cell content n_k * dl_k: the reconstruction is positive and
+                # conservative, so tau never depends on the refinement.
                 ns = 0
                 for k in range(nlos):
                     nk = nsub[k]
@@ -283,6 +321,26 @@ def synth_kernel(
                     dist_m = dist_next[km] if has_m else 1.0
                     dist_p = dist_next[k] if has_p else 1.0
                     span = face_b[k] - face_a[k]
+                    fac_ne = 1.0
+                    fac_nh = 1.0
+                    if nk > 1:
+                        for s in range(nk):
+                            off = (face_a[k] + span * (s + 0.5) / nk - ll[k]) * dirn  # > 0 towards k+1
+                            fsub[s] = 0.0
+                            knsub[s] = k
+                            if off < 0.0 and has_m:
+                                fsub[s] = min(-off / dist_m, 1.0)
+                                knsub[s] = km
+                            elif off > 0.0 and has_p:
+                                fsub[s] = min(off / dist_p, 1.0)
+                                knsub[s] = kp
+                        for a in range(nab):
+                            fac_ab[a] = _cons_factor(bab[a, jj], k, fsub, knsub, nk)
+                        if cons_dens:
+                            if has_ne:
+                                fac_ne = _cons_factor(bne[jj], k, fsub, knsub, nk)
+                            if has_nh:
+                                fac_nh = _cons_factor(bnh[jj], k, fsub, knsub, nk)
                     for s in range(nk):
                         e0 = face_a[k] + span * s / nk
                         e1 = face_a[k] + span * (s + 1) / nk
@@ -293,47 +351,43 @@ def synth_kernel(
                             xT = lnT[k]
                             xne = lne[k]
                             ne_s = bne[jj, k] if has_ne else 1.0
-                            if wmode == W_NE_NH:
-                                W = ne_s * bnh[jj, k] * nh_scale
-                            elif wmode == W_NE2:
-                                W = ne_s * ne_s
-                            elif wmode == W_NE:
-                                W = ne_s
-                            elif wmode == W_NH:
-                                W = bnh[jj, k] * nh_scale
-                            else:
-                                W = 1.0
+                            nh_s = bnh[jj, k] * nh_scale if has_nh else 1.0
                             mu = vsign * bv[jj, k] if has_v else 0.0
-                            dt = bal[jj, k] * w if has_al else 0.0
+                            al_s = 0.0
+                            for a in range(nab):
+                                al_s += sig_ab[a] * bab[a, jj, k]
                         else:
-                            off = (pc - ll[k]) * dirn  # > 0 towards k+1
-                            f = 0.0
-                            kn = k
-                            if off < 0.0 and has_m:
-                                f = min(-off / dist_m, 1.0)
-                                kn = km
-                            elif off > 0.0 and has_p:
-                                f = min(off / dist_p, 1.0)
-                                kn = kp
+                            f = fsub[s]
+                            kn = knsub[s]
                             g = 1.0 - f
                             xT = g * lnT[k] + f * lnT[kn]
-                            xne = g * lne[k] + f * lne[kn]
-                            if wmode == W_NE_NH or wmode == W_NH:
-                                xnh = g * _safe_log(bnh[jj, k] * nh_scale) + f * _safe_log(
-                                    bnh[jj, kn] * nh_scale
-                                )
-                                W = math.exp(xne + xnh) if wmode == W_NE_NH else math.exp(xnh)
-                            elif wmode == W_NE2:
-                                W = math.exp(2.0 * xne)
-                            elif wmode == W_NE:
-                                W = math.exp(xne)
+                            if cons_dens:
+                                ne_s = _loglin(bne[jj, k], bne[jj, kn], f) * fac_ne if has_ne else 1.0
+                                xne = _safe_log(ne_s) if has_ne else 0.0
                             else:
-                                W = 1.0
+                                xne = g * lne[k] + f * lne[kn]
+                                ne_s = math.exp(xne) if has_ne else 1.0
+                            if has_nh:
+                                nh_s = _loglin(bnh[jj, k], bnh[jj, kn], f) * nh_scale
+                                if cons_dens:
+                                    nh_s *= fac_nh
+                            else:
+                                nh_s = 1.0
                             mu = vsign * (g * bv[jj, k] + f * bv[jj, kn]) if has_v else 0.0
-                            if has_al:
-                                dt = math.exp(g * _safe_log(bal[jj, k]) + f * _safe_log(bal[jj, kn])) * w
-                            else:
-                                dt = 0.0
+                            al_s = 0.0
+                            for a in range(nab):
+                                al_s += sig_ab[a] * _loglin(bab[a, jj, k], bab[a, jj, kn], f) * fac_ab[a]
+                        if wmode == W_NE_NH:
+                            W = ne_s * nh_s
+                        elif wmode == W_NE2:
+                            W = ne_s * ne_s
+                        elif wmode == W_NE:
+                            W = ne_s
+                        elif wmode == W_NH:
+                            W = nh_s
+                        else:
+                            W = 1.0
+                        dt = al_s * w
                         R = _response(
                             xT * INV_LN10, xne * INV_LN10, tab, at, ut, t0, it, an, un, n0, inn, mT, mN
                         )
@@ -359,7 +413,7 @@ def synth_kernel(
                     M0o[i, j] = np.nan
                     M1o[i, j] = np.nan
                     M2o[i, j] = np.nan
-                    if has_al:
+                    if nab > 0:
                         tau_o[i, j] = np.nan
                     if do_cube:
                         for iv in range(nv):
@@ -372,16 +426,16 @@ def synth_kernel(
                         frc[i, j] = np.nan
                     continue
 
-                # ---- grey continuum absorption towards the observer (exact per sample)
-                if has_al:
+                # ---- continuum absorption towards the observer: every sample, emitting or
+                # not, adds its dtau; each contribution is multiplied by exp(-tau in front) and
+                # by the exact factor for a source constant inside the sample,
+                # (1 - exp(-dtau)) / dtau = -expm1(-dtau) / dtau (1 for dtau = 0)
+                if nab > 0:
                     tau = 0.0
                     for q in range(ns):
                         s = ns - 1 - q if obs_rev else q
                         dt = sdt[s]
-                        if dt > 1e-6:
-                            att = (1.0 - math.exp(-dt)) / dt
-                        else:
-                            att = 1.0 - 0.5 * dt
+                        att = -math.expm1(-dt) / dt if dt > 0.0 else 1.0
                         sA[s] *= math.exp(-tau) * att
                         tau += dt
                     tau_o[i, j] = tau
