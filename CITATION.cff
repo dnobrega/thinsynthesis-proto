@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If thinsynthesis-proto is used in published scientific work, please cite this software using these metadata."
+title: "thinsynthesis-proto: optically thin synthesis with arbitrary response functions"
+type: software
+authors:
+  - family-names: "Nóbrega-Siverio"
+    given-names: "Daniel"
+version: "0.1.0"
+repository-code: "https://github.com/dnobrega/thinsynthesis-proto"
+license: "BSD-3-Clause"
+keywords:
+  - "spectral synthesis"
+  - "optically thin emission"
+  - "instrument response"
+  - "solar physics"
+  - "scientific Python"
+abstract: "A Numba-accelerated Python package to synthesize optically thin spectral lines and broad-band instrument signals from 3D simulations using any user-supplied response table R(T, ne)."

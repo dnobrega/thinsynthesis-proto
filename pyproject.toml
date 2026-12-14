@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thinsynthesis-proto"
+dynamic = ["version"]
+description = "Optically thin synthesis from 3D simulations with arbitrary response functions R(T, ne)"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{name = "Daniel Nóbrega Siverio"}]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Topic :: Scientific/Engineering :: Astronomy",
+]
+requires-python = ">=3.10"
+dependencies = ["numpy", "numba"]
+
+[project.optional-dependencies]
+chianti = ["scipy"]
+io = ["h5py"]
+test = ["pytest", "scipy"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["thinsynthesis*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "thinsynthesis.version.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110

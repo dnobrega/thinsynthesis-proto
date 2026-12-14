@@ -1,0 +1,196 @@
+"""Response functions R(T) or R(n_e, T) supplied by the user.
+
+A response turns local plasma conditions into an emissivity
+
+    eps = W(n_e, n_H) * R(n_e, T)
+
+where W is the density weight (``weight``) and R is tabulated on log10 axes. The same
+object serves spectral lines (CHIANTI contribution functions G(T, n_e) times abundance),
+broad-band instrument responses (e.g. DN cm^5 s^-1 pix^-1) or any test response
+used to design an instrument.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+WEIGHTS = ("ne_nh", "ne2", "ne", "nh", "none")
+KINDS = ("line", "band")
+OUTSIDE = ("zero", "clamp")
+
+
+def _axis_info(axis, name):
+    """Return (axis float64, uniform, origin, inverse step) for a strictly increasing axis."""
+    a = np.asarray(axis, dtype=np.float64).ravel()
+    if a.size < 2:
+        raise ValueError(f"{name} axis needs at least two points")
+    d = np.diff(a)
+    if not np.all(d > 0):
+        raise ValueError(f"{name} axis must be strictly increasing")
+    scale = max(1.0, float(np.max(np.abs(a))))
+    # float32-stored axes (IDL/CHIANTI) are uniform only up to a few ULP
+    uniform = bool(np.allclose(d, d[0], rtol=1e-4, atol=8 * np.finfo(np.float32).eps * scale))
+    return a, uniform, float(a[0]), 1.0 / float(d[0])
+
+
+@dataclass(frozen=True)
+class Response:
+    """Tabulated response function.
+
+    Parameters
+    ----------
+    logT : 1D array, increasing, log10 T [K].
+    table : array, shape (n_T,) for R(T) or (n_ne, n_T) for R(n_e, T)
+        (``order="T_ne"`` for (n_T, n_ne)). The orientation is never guessed from the
+        shape: square tables are common (e.g. 101 x 101 CHIANTI tables).
+    logne : 1D array, increasing, log10 n_e [cm^-3]; required for 2D tables.
+    kind : "line" (spectral line: velocity cube and moments) or "band" (maps only).
+    weight : density weight W: "ne_nh" (n_e n_H, default), "ne2", "ne", "nh" or "none".
+    m_u : emitter mass in atomic mass units (thermal width). Required for kind="line".
+    lambda0 : rest wavelength [Angstrom] of a line (optional, to build a wavelength axis).
+    T_outside, ne_outside : "zero" or "clamp" beyond the table axes. Defaults: R = 0
+        outside the T axis (the ion/instrument does not respond), n_e clamped to the edge.
+    units : free text with the units of R (e.g. "erg cm3 s-1 sr-1", "DN cm5 s-1 pix-1").
+    name : label.
+    """
+
+    logT: np.ndarray
+    table: np.ndarray
+    logne: np.ndarray | None = None
+    kind: str = "line"
+    weight: str = "ne_nh"
+    m_u: float | None = None
+    lambda0: float | None = None
+    T_outside: str = "zero"
+    ne_outside: str = "clamp"
+    units: str = ""
+    name: str = ""
+    order: str = "ne_T"
+    _lt: tuple = field(init=False, repr=False, compare=False)
+    _ln: tuple = field(init=False, repr=False, compare=False)
+    _tab: np.ndarray = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        if self.kind not in KINDS:
+            raise ValueError(f"kind must be one of {KINDS}")
+        if self.weight not in WEIGHTS:
+            raise ValueError(f"weight must be one of {WEIGHTS}")
+        if self.T_outside not in OUTSIDE or self.ne_outside not in OUTSIDE:
+            raise ValueError(f"T_outside / ne_outside must be one of {OUTSIDE}")
+        if self.kind == "line" and (self.m_u is None or not self.m_u > 0):
+            raise ValueError("kind='line' needs m_u > 0 (emitter mass in amu)")
+        lt = _axis_info(self.logT, "log T")
+        tab = np.asarray(self.table, dtype=np.float64)
+        if tab.ndim == 1:
+            if tab.shape != (lt[0].size,):
+                raise ValueError(f"1D table has {tab.size} values, log T axis has {lt[0].size}")
+            if self.logne is not None:
+                raise ValueError("a 1D table R(T) cannot have a log ne axis")
+            tab = tab[None, :]
+            ln = (np.zeros(1), True, 0.0, 0.0)
+        elif tab.ndim == 2:
+            if self.logne is None:
+                raise ValueError("a 2D table needs the log ne axis")
+            ln = _axis_info(self.logne, "log ne")
+            if self.order == "T_ne":
+                tab = tab.T
+            elif self.order != "ne_T":
+                raise ValueError("order must be 'ne_T' or 'T_ne'")
+            if tab.shape != (ln[0].size, lt[0].size):
+                hint = ""
+                if tab.shape == (lt[0].size, ln[0].size):
+                    hint = " (is it (n_T, n_ne)? then pass order='T_ne')"
+                raise ValueError(
+                    f"table shape {tab.shape} != (n_ne, n_T) = ({ln[0].size}, {lt[0].size}){hint}"
+                )
+        else:
+            raise ValueError("table must be 1D (n_T) or 2D (n_ne, n_T)")
+        if not np.all(np.isfinite(tab)):
+            raise ValueError("table contains NaN or inf")
+        object.__setattr__(self, "_lt", lt)
+        object.__setattr__(self, "_ln", ln)
+        object.__setattr__(self, "_tab", np.ascontiguousarray(tab, dtype=np.float64))
+
+    # ------------------------------------------------------------------ constructors
+    @classmethod
+    def line(cls, logT, table, logne=None, *, m_u, lambda0=None, **kw):
+        """Spectral line response (velocity cube, moments)."""
+        return cls(logT=logT, table=table, logne=logne, kind="line", m_u=m_u, lambda0=lambda0, **kw)
+
+    @classmethod
+    def band(cls, logT, table, logne=None, **kw):
+        """Broad-band (no spectral dimension) response, e.g. an imager channel."""
+        return cls(logT=logT, table=table, logne=logne, kind="band", **kw)
+
+    @classmethod
+    def from_chianti_sav(cls, path, *, m_u, abund_dex=None, lambda0=None, name="", **kw):
+        """Read a table made with CHIANTI ``ch_synthetic, /goft`` and saved from IDL as
+        ``save, density, temperature, table`` with ``table = fltarr(n_ne, n_T)``.
+
+        CHIANTI's G(T) with /goft does NOT include the elemental abundance nor n_H/n_e,
+        so with ``abund_dex`` the table is multiplied by 10^(abund_dex - 12) and the
+        weight is n_e n_H (default). Needs scipy.
+        """
+        from scipy.io import readsav
+
+        s = readsav(path, python_dict=True)
+        # IDL fltarr(n_ne, n_T) is read by scipy as (n_T, n_ne)
+        tab = np.asarray(s["table"], dtype=np.float64)
+        if abund_dex is not None:
+            tab = tab * 10.0 ** (float(abund_dex) - 12.0)
+        return cls.line(
+            s["temperature"],
+            tab,
+            s["density"],
+            m_u=m_u,
+            lambda0=lambda0,
+            order="T_ne",
+            units=kw.pop("units", "erg cm3 s-1 sr-1"),
+            name=name or str(path),
+            **kw,
+        )
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def ne_dependent(self):
+        return self._tab.shape[0] > 1
+
+    def logT_band(self, frac=1e-3):
+        """log T range where max_ne |R| > frac * max|R| (used to skip/refine efficiently)."""
+        r = np.max(np.abs(self._tab), axis=0)
+        m = r > frac * r.max() if r.max() > 0 else np.ones_like(r, dtype=bool)
+        lt = self._lt[0][m]
+        return float(lt[0]), float(lt[-1])
+
+    def __call__(self, T, ne=None):
+        """Evaluate R at (T, ne) with the same interpolation as the synthesis kernel."""
+        from ._kernels import eval_response
+
+        T = np.asarray(T, dtype=np.float64)
+        ne = np.ones_like(T) if ne is None else np.broadcast_to(np.asarray(ne, dtype=np.float64), T.shape)
+        out = np.empty(T.shape)
+        eval_response(
+            np.log10(np.maximum(T, 1e-300)).ravel(),
+            np.log10(np.maximum(ne, 1e-300)).ravel(),
+            *self.kernel_args(),
+            out.reshape(-1),
+        )
+        return out
+
+    def kernel_args(self):
+        lt, ln = self._lt, self._ln
+        return (
+            self._tab,
+            lt[0],
+            lt[1],
+            lt[2],
+            lt[3],
+            ln[0],
+            ln[1],
+            ln[2],
+            ln[3],
+            OUTSIDE.index(self.T_outside),
+            OUTSIDE.index(self.ne_outside),
+        )
