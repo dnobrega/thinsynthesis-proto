@@ -16,10 +16,9 @@ import argparse
 import gc
 import json
 import os
+import subprocess
 import sys
 from timeit import default_timer as timer
-
-import subprocess
 
 import numpy as np
 import psutil
@@ -37,7 +36,7 @@ sys.stdin.readline(); stop.set(); th.join(); print(peak[0])
 """
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import thinsynthesis as ts  # noqa: E402
+import thinsynthesis as ts
 
 
 def tr_line():

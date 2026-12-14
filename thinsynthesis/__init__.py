@@ -8,4 +8,4 @@ from .response import Response
 from .synthesis import SynthesisResult, synthesize
 from .version import __version__
 
-__all__ = ["Response", "synthesize", "SynthesisResult", "grph_from_abundances", "__version__"]
+__all__ = ["Response", "SynthesisResult", "__version__", "grph_from_abundances", "synthesize"]

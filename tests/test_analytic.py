@@ -7,9 +7,9 @@ cell contributes eps*dl with its own width, refined or not.
 
 import numpy as np
 import pytest
+from helpers import DZ_MM, NLOS, M0_iso, box, const_line, sigma_th2, zcoord
 
 import thinsynthesis as ts
-from helpers import DZ_MM, M0_iso, NLOS, box, const_line, sigma_th2, zcoord
 
 XI = 10.0
 

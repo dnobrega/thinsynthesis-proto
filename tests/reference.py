@@ -12,9 +12,9 @@ def ref_response(R, T, ne):
     lT = np.asarray(R._lt[0])
     tab = R._tab
     x = math.log10(T)
-    if x < lT[0] - 1e-4 * (lT[1] - lT[0]) or x > lT[-1] + 1e-4 * (lT[-1] - lT[-2]):
-        if R.T_outside == "zero":
-            return 0.0
+    outside = x < lT[0] - 1e-4 * (lT[1] - lT[0]) or x > lT[-1] + 1e-4 * (lT[-1] - lT[-2])
+    if outside and R.T_outside == "zero":
+        return 0.0
     x = min(max(x, lT[0]), lT[-1])
     rT = np.array([np.interp(x, lT, tab[j]) for j in range(tab.shape[0])])
     if tab.shape[0] == 1:
@@ -60,8 +60,7 @@ def ref_column(R, Tc, nec, nhc, vc, z, dl, *, periodic, refine, dlogT, nsub_max,
                     kn = k + 1 if k < n - 1 else 0
                     d = abs(z[kn] - z[k]) if k < n - 1 else 0.5 * (dl[k] + dl[kn])
                     f = min(off / d, 1.0)
-            loglin = lambda q: math.exp((1 - f) * math.log(q[k]) + f * math.log(q[kn]))
-            T, ne, nh = loglin(Tc), loglin(nec), loglin(nhc)
+            T, ne, nh = (math.exp((1 - f) * math.log(q[k]) + f * math.log(q[kn])) for q in (Tc, nec, nhc))
             v = -side * ((1 - f) * vc[k] + f * vc[kn])
             w = dl[k] / nk
             A = ne * nh * ref_response(R, T, ne) * w * ucm

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
+from helpers import DZ_MM, NLOS, box, zcoord
 
 import thinsynthesis as ts
-from helpers import DZ_MM, NLOS, box, zcoord
 
 
 def linear_table(n_ne=21, n_T=41):
@@ -30,7 +30,6 @@ def test_evaluation_inside_and_policies():
 
 
 def test_nonuniform_axes_are_supported():
-    ln, lT, G = linear_table()
     lT_nu = np.concatenate([np.linspace(5.0, 5.8, 5), np.linspace(5.85, 7.0, 30)])
     ln_nu = np.concatenate([np.linspace(8.0, 8.5, 3), np.linspace(8.6, 10.0, 15)])
     Gnu = G_exact(ln_nu[:, None], lT_nu[None, :])
@@ -73,7 +72,7 @@ def test_table_errors():
 
 # ------------------------------------------------------------------ absorption
 def _slab(alpha_cm):
-    T, ne, nh, v = box("z", np.full(NLOS, 10**6), 1e9, 0.0)
+    T, ne, nh, _ = box("z", np.full(NLOS, 10**6), 1e9, 0.0)
     R = ts.Response.band(np.linspace(5, 7, 21), np.full(21, 1e-26))
     al = np.full(T.shape, alpha_cm, dtype=np.float32)
     return R, T, ne, nh, al

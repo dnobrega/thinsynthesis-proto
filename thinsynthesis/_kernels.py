@@ -34,18 +34,17 @@ def _locate(x, axis, uniform, x0, inv_d, mode):
         return 0, 0.0, True
     if uniform:
         f = (x - x0) * inv_d
-        if not (f >= -EDGE_TOL and f <= n - 1 + EDGE_TOL):  # also catches NaN
-            if mode == 0 or not (f == f):
-                return 0, 0.0, False
+        # the negated range test is also True for NaN, which is never clamped
+        if not (-EDGE_TOL <= f <= n - 1 + EDGE_TOL) and (mode == 0 or math.isnan(f)):
+            return 0, 0.0, False
         f = min(max(f, 0.0), n - 1.0)
         i = min(int(f), n - 2)
         return i, f - i, True
     # non-uniform: binary search
     lo_tol = axis[0] - EDGE_TOL * (axis[1] - axis[0])
     hi_tol = axis[n - 1] + EDGE_TOL * (axis[n - 1] - axis[n - 2])
-    if not (x >= lo_tol and x <= hi_tol):
-        if mode == 0 or not (x == x):
-            return 0, 0.0, False
+    if not (lo_tol <= x <= hi_tol) and (mode == 0 or math.isnan(x)):
+        return 0, 0.0, False
     if x <= axis[0]:
         return 0, 0.0, True
     if x >= axis[n - 1]:
@@ -259,11 +258,9 @@ def synth_kernel(
                         b10 = lnT[kn] * INV_LN10
                         jump = abs(b10 - a10)
                         if jump > dlogT_ref and min(a10, b10) <= lThi and max(a10, b10) >= lTlo:
-                            m = min(nsub_max, int(math.ceil(jump / dlogT_ref)))
-                            if m > nsub[k]:
-                                nsub[k] = m
-                            if m > nsub[kn]:
-                                nsub[kn] = m
+                            m = min(nsub_max, math.ceil(jump / dlogT_ref))
+                            nsub[k] = max(nsub[k], m)
+                            nsub[kn] = max(nsub[kn], m)
 
                 # ---- samples (cell-centred; sub-cells interpolate towards the neighbour)
                 ns = 0
@@ -367,8 +364,8 @@ def synth_kernel(
                         mu = smu[s]
                         sg = ssg[s]
                         if bin_profile:
-                            ib0 = max(0, int(math.floor((mu - K * sg - v0) / dv + 0.5)))
-                            ib1 = min(nv, int(math.ceil((mu + K * sg - v0) / dv + 0.5)))
+                            ib0 = max(0, math.floor((mu - K * sg - v0) / dv + 0.5))
+                            ib1 = min(nv, math.ceil((mu + K * sg - v0) / dv + 0.5))
                             if ib0 >= ib1:
                                 continue
                             inv = INV_SQRT2 / sg
@@ -379,8 +376,8 @@ def synth_kernel(
                                 spec[iv] += Ab * (en - ep)
                                 ep = en
                         else:
-                            iv0 = max(0, int(math.floor((mu - K * sg - v0) / dv)))
-                            iv1 = min(nv, int(math.ceil((mu + K * sg - v0) / dv)))
+                            iv0 = max(0, math.floor((mu - K * sg - v0) / dv))
+                            iv1 = min(nv, math.ceil((mu + K * sg - v0) / dv))
                             if iv0 >= iv1:
                                 continue
                             amp = A / (sg * SQRT2PI)

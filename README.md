@@ -46,28 +46,27 @@ import numpy as np
 from thinsynthesis import Response, synthesize
 
 # R(ne, T) on log10 axes, e.g. a CHIANTI G(T, ne) multiplied by the abundance
-line = Response.line(logT, G, logne, m_u=15.999, lambda0=1031.912,
-                     units="erg cm3 s-1 sr-1", name="O VI 1031")
+line = Response.line(logT, G, logne, m_u=15.999, lambda0=1031.912, units="erg cm3 s-1 sr-1", name="O VI 1031")
 
-res = synthesize(line, T, ne, uz, nh=nh, los="z", coord=z_Mm, dl=dz_Mm,
-                 dv=1.0, xi=0.0, instr=0.0, metrics=True)
+res = synthesize(
+    line, T, ne, uz, nh=nh, los="z", coord=z_Mm, dl=dz_Mm, dv=1.0, xi=0.0, instr=0.0, metrics=True
+)
 
-res.I      # (nx, ny, nv) spectral cube, same memory order as T
-res.v      # Doppler velocity [km/s], > 0 = redshift (away from the observer)
-res.M0     # integrated intensity
-res.M1     # Doppler shift [km/s]
-res.M2     # line width [km/s]
-res.wavelength                 # Angstrom, since lambda0 was given
+res.I  # (nx, ny, nv) spectral cube, same memory order as T
+res.v  # Doppler velocity [km/s], > 0 = redshift (away from the observer)
+res.M0  # integrated intensity
+res.M1  # Doppler shift [km/s]
+res.M2  # line width [km/s]
+res.wavelength  # Angstrom, since lambda0 was given
 res.z_mean, res.z_lo, res.z_hi  # contribution heights
 ```
 
 ### A broad-band instrument channel
 
 ```python
-aia171 = Response.band(logT, R_table, logne, units="DN cm5 s-1 pix-1",
-                       ne_outside="zero", name="AIA 171")
+aia171 = Response.band(logT, R_table, logne, units="DN cm5 s-1 pix-1", ne_outside="zero", name="AIA 171")
 res = synthesize(aia171, T, ne, nh=nh, los="z", coord=z_Mm, dl=dz_Mm)
-res.M0     # DN s-1 pix-1 (no velocity needed)
+res.M0  # DN s-1 pix-1 (no velocity needed)
 ```
 
 ### With bifrost-proto
@@ -77,14 +76,14 @@ from bifrost_proto import BifrostData
 from bifrost_proto.responses import InstrumentResponseTable
 
 dd = BifrostData("run", fdir="/path/to/run")
-zsel = slice(0.0, None)                               # heights >= 0 Mm
+zsel = slice(0.0, None)  # heights >= 0 Mm
 T, ne, nh = (dd.get_var(q, snap, z=zsel) for q in ("tg", "ne", "nh"))
-uz = dd.get_var("u_z", snap, z=zsel, centered=True)   # km/s, z upwards
-z = dd.get_z(z=zsel)                                  # Mm
+uz = dd.get_var("u_z", snap, z=zsel, centered=True)  # km/s, z upwards
+z = dd.get_z(z=zsel)  # Mm
 
 t = InstrumentResponseTable("aia171")
 aia171 = Response.band(t.logt, t.table, t.logne, ne_outside="zero")
-res = synthesize(aia171, T, ne, nh=nh, coord=z)       # F arrays in, F maps out
+res = synthesize(aia171, T, ne, nh=nh, coord=z)  # F arrays in, F maps out
 ```
 
 ## Inputs and conventions

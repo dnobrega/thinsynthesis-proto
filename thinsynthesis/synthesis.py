@@ -33,7 +33,7 @@ class SynthesisResult:
     M0: np.ndarray
     M1: np.ndarray
     M2: np.ndarray
-    I: np.ndarray | None = None  # noqa: E741  (spectral cube, conventional name)
+    I: np.ndarray | None = None
     v: np.ndarray | None = None
     wavelength: np.ndarray | None = None
     z_peak: np.ndarray | None = None
@@ -259,7 +259,7 @@ def synthesize(
         else:
             lo, hi = map(float, v_range)
         vmin = math.floor(lo / dv) * dv
-        nv = int(round((math.ceil(hi / dv) * dv - vmin) / dv)) + 1
+        nv = round((math.ceil(hi / dv) * dv - vmin) / dv) + 1
         v_axis = (vmin + dv * np.arange(nv)).astype(np.float32)
         I_full = np.empty(tshape + (nv,), dtype=np.float32, order=order)
         I_view = np.transpose(I_full, tperm + (2,))
@@ -348,22 +348,22 @@ def synthesize(
     wl = None
     if do_cube and response.lambda0:
         wl = (response.lambda0 * (1.0 + v_axis.astype(np.float64) / C_KMS)).astype(np.float64)
-    info = dict(
-        response=response.name,
-        kind=response.kind,
-        weight=response.weight,
-        units=f"[{response.units}] * cm^-5 * cm"
+    info = {
+        "response": response.name,
+        "kind": response.kind,
+        "weight": response.weight,
+        "units": f"[{response.units}] * cm^-5 * cm"
         if response.weight == "ne_nh"
         else f"[{response.units}] * W * cm",
-        length_unit=length_unit,
-        los_axis=ax,
-        observer_side=observer_side,
-        periodic=bool(periodic),
-        order=order,
-        time_velocity_axis=t_v,
-        time_kernel=t_k,
-        time_total=timer() - t_all,
-    )
+        "length_unit": length_unit,
+        "los_axis": ax,
+        "observer_side": observer_side,
+        "periodic": bool(periodic),
+        "order": order,
+        "time_velocity_axis": t_v,
+        "time_kernel": t_k,
+        "time_total": timer() - t_all,
+    }
     if showtime:
         print(f"thinsynthesis: v-axis {t_v:.3f} s, kernel {t_k:.3f} s, total {info['time_total']:.3f} s")
     return SynthesisResult(

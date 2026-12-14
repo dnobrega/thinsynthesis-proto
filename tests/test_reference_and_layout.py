@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
+from reference import ref_column
 
 import thinsynthesis as ts
-from reference import ref_column
 
 AX = {"x": 0, "y": 1, "z": 2}
 
@@ -98,7 +98,7 @@ def test_results_independent_of_layout(los):
     T, ne, nh, v = random_box(shape=(6, 5, 7))
     ax = AX[los]
     z, dl = coord_for(T.shape[ax])
-    kw = dict(los=los, coord=z, dl=dl, refine=True, refine_dlogT=0.05, metrics=True)
+    kw = {"los": los, "coord": z, "dl": dl, "refine": True, "refine_dlogT": 0.05, "metrics": True}
     ref = ts.synthesize(R, T, ne, v, nh=nh, **kw)
     LT, LN, LH, LV = (_layouts(a) for a in (T, ne, nh, v))
     for name in LT:

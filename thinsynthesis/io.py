@@ -13,7 +13,7 @@ def save_hdf5(path, result, level=4):
 
         comp = dict(**hdf5plugin.Zstd(clevel=level))
     except ImportError:
-        comp = dict(compression="gzip", compression_opts=level, shuffle=True)
+        comp = {"compression": "gzip", "compression_opts": level, "shuffle": True}
     d = result.to_dict()
     info = d.pop("info", {})
     with h5py.File(path, "w") as f:
