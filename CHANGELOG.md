@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+Changes after a review of 0.2.0.
+
+**Fixed**
+- `profile="bin"` underestimated the edge bins of a velocity window that cuts the profile (−5 % in the first bin of a window starting at line centre) and could produce values of ~−3×10⁻⁸ of the peak. Resolved profiles are now sampled two bins beyond the window and beyond ±k_sigma·σ, so the per-column correction only sees real samples, and the residual ringing at truncations is clipped at zero.
+- Periodic lines of sight with asymmetric cells depended on where the array starts (2.4 % in M0). The distance across the boundary now comes from the faces.
+- One invalid column disabled `crop_rel` for the whole cube; the crop now ignores NaN spectra.
+- Unphysical values went through: T = −inf with `T_outside="clamp"` gave a finite M0, and α < 0 amplified the emission. Raw cell values are now validated (T > 0; nₑ, n_H, α ≥ 0; all finite) before any floor or interpolation.
+
+**Changed**
+- T ≤ 0, negative densities and negative α invalidate the column (NaN outputs).
+- `info["n_invalid_columns"]` replaces `info["n_nonfinite_columns"]`, which is kept as an alias.
+- The velocity-axis pass only computes the column maximum and the velocity extent.
+
 ## 0.2.0
 
 Changes after an external review of 0.1.0.

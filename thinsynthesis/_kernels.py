@@ -22,6 +22,7 @@ SQRT2PI = math.sqrt(2.0 * math.pi)
 INV_SQRT2 = 1.0 / math.sqrt(2.0)
 EDGE_TOL = 1e-4  # fraction of a table cell accepted beyond the axis ends (rounding)
 BIN_SAMPLED_MAX = 0.25  # profile='bin': dv/sigma up to which sampling + correction is used
+BIN_MARGIN = 2  # bins sampled beyond the window / truncation for the 4th-difference stencil
 
 W_NE_NH, W_NE2, W_NE, W_NH, W_NONE = 0, 1, 2, 3, 4
 
@@ -209,7 +210,7 @@ def synth_kernel(
         sdt = np.empty(nsmax)
         spec = np.empty(nv if do_cube else 1)
         spec_x = np.empty(nv if (do_cube and bin_profile) else 1)  # exact (erf) part
-        pad = np.zeros(nv + 4 if (do_cube and bin_profile) else 1)
+        pad = np.zeros(nv + 2 * BIN_MARGIN if (do_cube and bin_profile) else 1)  # sampled part
         blk = np.empty((JB, nv) if do_cube else (1, 1), dtype=np.float32)
 
         for u in range(c, nunits, nchunk):
@@ -228,8 +229,23 @@ def synth_kernel(
 
             for jj in range(nb):
                 j = j0 + jj
+                # Validate the raw cell values before any floor, log or interpolation:
+                # T finite and > 0; n_e, n_H, alpha finite and >= 0; v finite. Anything else
+                # makes the whole column NaN (counted by the driver), never a silent value.
+                bad = False
                 for k in range(nlos):
-                    lnT[k] = _safe_log(bT[jj, k])
+                    t = bT[jj, k]
+                    if not (math.isfinite(t) and t > 0.0):
+                        bad = True
+                    if has_ne and not (math.isfinite(bne[jj, k]) and bne[jj, k] >= 0.0):
+                        bad = True
+                    if has_nh and not (math.isfinite(bnh[jj, k]) and bnh[jj, k] >= 0.0):
+                        bad = True
+                    if has_al and not (math.isfinite(bal[jj, k]) and bal[jj, k] >= 0.0):
+                        bad = True
+                    if has_v and not math.isfinite(bv[jj, k]):
+                        bad = True
+                    lnT[k] = _safe_log(t)
                     lne[k] = _safe_log(bne[jj, k]) if has_ne else 0.0
 
                 # ---- adaptive refinement: resolve jumps in log T larger than dlogT_ref
@@ -247,7 +263,6 @@ def synth_kernel(
                             nsub[k] = max(nsub[k], m)
                             nsub[kn] = max(nsub[kn], m)
 
-                bad = False
                 # ---- samples. Cell k spans the faces [fa[k], fb[k]] (coordinate values) and is
                 # split into nsub[k] equal sub-cells. A whole cell uses its own values; a
                 # sub-cell interpolates (log-linear T, n_e, n_H, alpha; linear v) from the
@@ -337,14 +352,15 @@ def synth_kernel(
                 # ---- non-finite input in the column (NaN/inf in T, n_e, n_H, v or alpha):
                 # every output of the column is NaN, nothing is silently dropped
                 if bad:
+                    if do_vr:
+                        vlo_o[i, j] = np.inf
+                        vhi_o[i, j] = -np.inf
+                        continue
                     M0o[i, j] = np.nan
                     M1o[i, j] = np.nan
                     M2o[i, j] = np.nan
                     if has_al:
                         tau_o[i, j] = np.nan
-                    if do_vr:
-                        vlo_o[i, j] = np.inf
-                        vhi_o[i, j] = -np.inf
                     if do_cube:
                         for iv in range(nv):
                             blk[jj, iv] = np.nan
@@ -370,6 +386,24 @@ def synth_kernel(
                         tau += dt
                     tau_o[i, j] = tau
 
+                # ---- velocity-axis pass: only the column maximum and the extent are needed
+                if do_vr:
+                    Amax = 0.0
+                    for s in range(ns):
+                        Amax = max(Amax, sA[s])
+                    cut = cut_rel * Amax
+                    vlo = np.inf
+                    vhi = -np.inf
+                    for s in range(ns):
+                        A = sA[s]
+                        if not (A > cut) or not (A > 0.0):
+                            continue
+                        vlo = min(vlo, smu[s] - K * ssg[s])
+                        vhi = max(vhi, smu[s] + K * ssg[s])
+                    vlo_o[i, j] = vlo
+                    vhi_o[i, j] = vhi
+                    continue
+
                 # ---- analytic moments
                 S0 = 0.0
                 S1 = 0.0
@@ -392,20 +426,6 @@ def synth_kernel(
                     M1o[i, j] = np.nan
                     M2o[i, j] = np.nan
 
-                # ---- velocity extent of the contributions the cube will receive
-                if do_vr:
-                    cut = cut_rel * Amax
-                    vlo = np.inf
-                    vhi = -np.inf
-                    for s in range(ns):
-                        A = sA[s]
-                        if not (A > cut) or not (A > 0.0):
-                            continue
-                        vlo = min(vlo, smu[s] - K * ssg[s])
-                        vhi = max(vhi, smu[s] + K * ssg[s])
-                    vlo_o[i, j] = vlo
-                    vhi_o[i, j] = vhi
-
                 # ---- spectrum
                 if do_cube:
                     for iv in range(nv):
@@ -413,6 +433,8 @@ def synth_kernel(
                     if bin_profile:
                         for iv in range(nv):
                             spec_x[iv] = 0.0
+                        for iv in range(nv + 2 * BIN_MARGIN):
+                            pad[iv] = 0.0
                     cut = cut_rel * Amax
                     for s in range(ns):
                         A = sA[s]
@@ -433,6 +455,25 @@ def synth_kernel(
                                 en = math.erf((v0 + (iv + 0.5) * dv - mu) * inv)
                                 spec_x[iv] += Ab * (en - ep)
                                 ep = en
+                            continue
+                        if bin_profile:
+                            # resolved profile: sample at bin centres, also BIN_MARGIN bins
+                            # beyond the window and beyond +-K sigma, so that the per-column
+                            # correction below only ever sees real samples next to an output bin
+                            ia = max(-BIN_MARGIN, math.floor((mu - K * sg - v0) / dv) - BIN_MARGIN)
+                            ib = min(nv + BIN_MARGIN, math.ceil((mu + K * sg - v0) / dv) + BIN_MARGIN)
+                            if ia >= ib:
+                                continue
+                            amp = A / (sg * SQRT2PI)
+                            d = dv / sg
+                            x0 = (v0 + ia * dv - mu) / sg
+                            gg = math.exp(-0.5 * x0 * x0)
+                            rr = math.exp(-(x0 * d + 0.5 * d * d))
+                            cc = math.exp(-d * d)
+                            for iv in range(ia, ib):
+                                pad[iv + BIN_MARGIN] += amp * gg
+                                gg *= rr
+                                rr *= cc
                             continue
                         iv0 = max(0, math.floor((mu - K * sg - v0) / dv))
                         iv1 = min(nv, math.ceil((mu + K * sg - v0) / dv))
@@ -458,19 +499,15 @@ def synth_kernel(
                         # Bin averages of the sampled (resolved, dv <= sigma/4) part. Averaging
                         # is linear, so the Euler-Maclaurin correction in central differences
                         # is applied once per column: f + d2 f / 24 - 17 d4 f / 5760
-                        # (<= 1.3e-6 of the peak at dv = sigma/4; the total sum is unchanged).
+                        # (<= 1.3e-6 of the peak at dv = sigma/4). The samples extend
+                        # BIN_MARGIN bins beyond the window, so edge bins are as accurate as
+                        # interior ones; the tiny ringing (~1e-8 of the peak) where a profile
+                        # is truncated is clipped at zero, so the cube is never negative.
                         for iv in range(nv):
-                            pad[iv + 2] = spec[iv]
-                        for iv in range(nv):
-                            d2 = pad[iv + 1] - 2.0 * pad[iv + 2] + pad[iv + 3]
-                            d4 = (
-                                pad[iv]
-                                - 4.0 * pad[iv + 1]
-                                + 6.0 * pad[iv + 2]
-                                - 4.0 * pad[iv + 3]
-                                + pad[iv + 4]
-                            )
-                            blk[jj, iv] = pad[iv + 2] + d2 / 24.0 - 17.0 * d4 / 5760.0 + spec_x[iv]
+                            q = iv + BIN_MARGIN
+                            d2 = pad[q - 1] - 2.0 * pad[q] + pad[q + 1]
+                            d4 = pad[q - 2] - 4.0 * pad[q - 1] + 6.0 * pad[q] - 4.0 * pad[q + 1] + pad[q + 2]
+                            blk[jj, iv] = max(pad[q] + d2 / 24.0 - 17.0 * d4 / 5760.0, 0.0) + spec_x[iv]
                     else:
                         for iv in range(nv):
                             blk[jj, iv] = spec[iv]

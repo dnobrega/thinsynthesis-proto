@@ -129,7 +129,7 @@ def test_non_finite_input_marks_only_its_column(field):
     for m in (r.M0, r.M1, r.M2, r.tau, r.z_mean):
         assert np.all(np.isnan(m[bad])) and np.all(np.isfinite(m[~bad]))
     assert np.all(np.isnan(r.I[0, 1])) and np.all(np.isfinite(r.I[~bad]))
-    assert r.info["n_nonfinite_columns"] == 1
+    assert r.info["n_invalid_columns"] == 1
 
 
 # ------------------------------------------------------------- spectral profile
@@ -257,3 +257,105 @@ def test_bin_profile_matches_exact_bin_integrals(ratio):
     edges = (np.concatenate([vv - dv / 2, [vv[-1] + dv / 2]]) - mu) / (np.sqrt(2) * sigma)
     exact = r.M0[0, 0] * 0.5 * np.diff(special.erf(edges)) / dv
     np.testing.assert_allclose(r.I[0, 0], exact, rtol=0, atol=2e-6 * exact.max())
+
+
+# ------------------------------------------------------------- review of 0.2.0
+SIGMA_1MK = float(np.sqrt(1.380649e-16 * 1e6 / (16.0 * 1.66053906660e-24)) / 1e5)  # O at 1 MK
+
+
+def _exact_bins(r, mu, sigma, dv):
+    special = pytest.importorskip("scipy.special")
+    vv = r.v.astype(np.float64)
+    a = (vv - dv / 2 - mu) / (np.sqrt(2) * sigma)
+    b = (vv + dv / 2 - mu) / (np.sqrt(2) * sigma)
+    return 0.5 * (special.erf(b) - special.erf(a)) / dv
+
+
+@pytest.mark.parametrize("v_range", [(0.0, 100.0), (-100.0, 0.0), (-37.0, 12.0), (30.0, 140.0)])
+@pytest.mark.parametrize("dv", [1.0, 5.0, 20.0])
+def test_bin_profile_is_exact_at_window_edges(v_range, dv):
+    """Windows that cut the profile (through the peak or in a wing): edge bins as accurate
+    as interior ones, for both branches (dv/sigma = 0.04, 0.22 sampled; 0.88 erf)."""
+    T, ne, nh, v = column_box(np.full(40, 1e6), n2=(1, 1))
+    R = flat_line((5.0, 7.0))
+    r = ts.synthesize(R, T, ne, v, nh=nh, coord=Z, refine=False, dv=dv, v_range=v_range, k_sigma=8.0)
+    exact = r.M0[0, 0] * _exact_bins(r, 0.0, SIGMA_1MK, dv)
+    peak = r.M0[0, 0] / (np.sqrt(2 * np.pi) * SIGMA_1MK)
+    np.testing.assert_allclose(r.I[0, 0], exact, rtol=0, atol=2e-6 * peak)
+    np.testing.assert_allclose(r.I[0, 0, 0], exact[0], rtol=1e-4)
+
+
+def test_bin_profile_is_never_negative():
+    T, ne, nh, v = column_box(np.full(40, 1e6), n2=(1, 1))
+    for dv in (1.0, 5.0, 20.0):
+        r = ts.synthesize(flat_line((5.0, 7.0)), T, ne, v, nh=nh, coord=Z, dv=dv, v_range=(-400, 400))
+        assert r.I.min() >= 0.0
+        np.testing.assert_allclose(r.I.sum() * dv, r.M0.sum(), rtol=1e-5)  # range retains the flux
+
+
+@pytest.mark.parametrize("refine", [False, True])
+def test_periodic_synthesis_is_invariant_under_rotation(refine):
+    """Explicit, asymmetric faces: rotating the periodic column (and its faces by one
+    period) must not change anything."""
+    lTax = np.linspace(4, 8, 401)
+    R = ts.Response.band(lTax, np.maximum(0, 1 - np.abs(lTax - 6)), weight="none")
+    centres = np.array([0.2, 1.3, 3.8])
+    faces = np.array([0.0, 1.0, 3.0, 4.0])
+    lT = np.array([5.0, 6.0, 7.0])
+    out = []
+    for shift in range(3):
+        c = np.concatenate([centres[shift:], centres[:shift] + 4.0])
+        f = np.concatenate([faces[shift:-1], faces[: shift + 1] + 4.0])
+        T = (10.0 ** np.roll(lT, -shift)).reshape(1, 1, 3).astype(np.float32)
+        r = ts.synthesize(R, T, None, los=2, coord=c, faces=f, periodic=True, length_unit="cm", refine=refine)
+        out.append(r.M0[0, 0])
+    np.testing.assert_allclose(out, out[0], rtol=1e-6)
+
+
+@pytest.mark.parametrize("n_bad", [1, 2])
+def test_crop_ignores_invalid_columns(n_bad):
+    T, ne, nh, v = column_box(np.full(40, 1e6), n2=(1, 2))
+    ref = ts.synthesize(flat_line((5.0, 7.0)), T, ne, v, nh=nh, coord=Z, v_range=(-500, 500), crop_rel=1e-6)
+    ne = ne.copy()
+    ne[0, :n_bad, 3] = np.nan
+    r = ts.synthesize(
+        flat_line((5.0, 7.0)), T, ne, v, nh=nh, coord=Z, v_range=(-500, 500), crop_rel=1e-6, crop_copy=True
+    )
+    if n_bad == 1:
+        assert r.I.shape == ref.I.shape and np.array_equal(r.v, ref.v)
+        assert np.all(np.isnan(r.I[0, 0])) and np.array_equal(r.I[0, 1], ref.I[0, 1])
+    else:  # every column invalid: nothing to crop on, the cube stays whole and NaN
+        assert r.I.shape[-1] == 1001 and np.all(np.isnan(r.I))
+    assert r.info["n_invalid_columns"] == n_bad
+
+
+@pytest.mark.parametrize("refine", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("T", np.nan), ("T", np.inf), ("T", -np.inf), ("T", 0.0), ("T", -1e6),
+        ("ne", np.nan), ("ne", np.inf), ("ne", -np.inf), ("ne", -1.0),
+        ("nh", np.nan), ("nh", -1.0),
+        ("v", np.inf), ("v", -np.inf),
+        ("alpha", np.nan), ("alpha", np.inf), ("alpha", -1.0),
+    ],
+)  # fmt: skip
+def test_unphysical_values_invalidate_the_column(field, value, refine):
+    T, ne, nh, v = column_box(np.full(40, 1e6), n2=(1, 2))
+    al = np.full(T.shape, 1e-10, dtype=np.float32)
+    arrays = {"T": T, "ne": ne, "nh": nh, "v": v, "alpha": al}
+    arrays[field][0, 1, 7] = value
+    R = flat_line((5.0, 7.0), T_outside="clamp")
+    r = ts.synthesize(R, T, ne, v, nh=nh, alpha=al, coord=Z, v_range=(-200, 200), refine=refine)
+    assert np.isnan(r.M0[0, 1]) and np.isnan(r.tau[0, 1]) and np.all(np.isnan(r.I[0, 1]))
+    assert np.isfinite(r.M0[0, 0]) and np.isfinite(r.tau[0, 0])
+    assert r.info["n_invalid_columns"] == 1
+
+
+def test_negative_alpha_no_longer_amplifies():
+    R = ts.Response.band(np.linspace(5, 7, 21), np.ones(21), weight="none")
+    T = np.full((1, 1, 2), 1e6, dtype=np.float32)
+    r = ts.synthesize(
+        R, T, None, coord=[0.5, 1.5], length_unit="cm", alpha=np.full_like(T, -1.0), refine=False
+    )
+    assert np.isnan(r.M0[0, 0]) and np.isnan(r.tau[0, 0])

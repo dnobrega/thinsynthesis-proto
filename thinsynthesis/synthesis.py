@@ -253,8 +253,9 @@ def synthesize(
     crop_rel : e.g. 1e-6 -> drop the velocity bins at both ends where max_xy I < crop_rel *
         max(I). By default the result is a view that keeps the full buffer alive;
         ``crop_copy=True`` returns a compact copy (less retained memory, higher peak).
-    max_cube_gb : refuse (ValueError, before allocating) a cube larger than this; None
-        disables the check
+    max_cube_gb : refuse (ValueError, before allocating) a cube array larger than this; None
+        disables the check. The peak also includes the kernel scratch (a few MB per
+        thread) and, with crop_copy=True, the cropped copy.
 
     Refinement
     ----------
@@ -342,7 +343,8 @@ def synthesize(
     dist_next = np.ones(nlos)
     dist_next[:-1] = np.abs(d)
     if periodic:
-        dist_next[-1] = 0.5 * (dl[-1] + dl[0])
+        # across the periodic boundary: last centre -> its outer face + first outer face -> first centre
+        dist_next[-1] = abs(fb[-1] - ll[-1]) + abs(ll[0] - fa[0])
     obs_rev = observer_side * dirn > 0  # observer nearest to the last index
 
     # ---- layout: (row, other, los) with row = transverse axis with the largest stride
@@ -482,7 +484,9 @@ def synthesize(
     t_k = timer() - t_k
 
     if do_cube and crop_rel:
-        mx = I_full.max(axis=(0, 1))
+        # fmax ignores the NaN spectra of invalid columns (they stay NaN in the cropped cube);
+        # if every column is invalid, mx is all NaN, nothing is kept and the cube is not cropped
+        mx = np.fmax.reduce(np.fmax.reduce(I_full, axis=0), axis=0)
         keep = mx > float(crop_rel) * mx.max()
         if np.any(keep):
             i0 = int(np.argmax(keep))
@@ -493,6 +497,7 @@ def synthesize(
     wl = None
     if do_cube and response.lambda0:
         wl = (response.lambda0 * (1.0 + v_axis.astype(np.float64) / C_KMS)).astype(np.float64)
+    n_invalid = int(np.count_nonzero(np.isnan(M0)))
     info = {
         "response": response.name,
         "kind": response.kind,
@@ -507,7 +512,8 @@ def synthesize(
         "time_velocity_axis": t_v,
         "time_kernel": t_k,
         "time_total": timer() - t_all,
-        "n_nonfinite_columns": int(np.count_nonzero(np.isnan(M0))),
+        "n_invalid_columns": n_invalid,
+        "n_nonfinite_columns": n_invalid,  # 0.2.0 name, kept for compatibility
     }
     if showtime:
         print(f"thinsynthesis: v-axis {t_v:.3f} s, kernel {t_k:.3f} s, total {info['time_total']:.3f} s")

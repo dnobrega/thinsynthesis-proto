@@ -12,6 +12,23 @@
 - **aia171**: the bifrost-proto AIA 171 response table as a `band` response;
 - **old**: `spectral_cube_fused.synthesize_fused` from spectral-cube-proto, the previous prototype (measured with 0.1.0).
 
+## Version 0.3.0
+
+Same cases and method. Times and memory are unchanged with respect to 0.2.0 within the run-to-run scatter:
+
+| case | layout | LOS | time | of which velocity-axis pass | extra memory |
+|---|---|---|---|---|---|
+| line (cube + moments) | F | z | 1.45–1.50 s | 0.28–0.29 s | 0.28 GB |
+| line | C | z | 1.35–1.37 s | 0.23 s | 0.28 GB |
+| line | F | x | 1.42 s | 0.22 s | 0.24 GB |
+| line | C | x | 1.58 s | 0.33 s | 0.25 GB |
+| moments only | F | z | 0.28 s | — | 0.02 GB |
+| aia171 (band) | F | z | 0.25 s | — | 0.01–0.02 GB |
+
+- Σ I·dv / Σ M0 is now 0.99999974 along z (0.9999995 in 0.2.0), because the sampled profiles extend two bins beyond ±5σ.
+- The velocity-axis pass no longer computes the moments, which did not change its time. Its cost is building the samples (table lookup, logarithms and exponentials), the same work as a moments-only run.
+- The validation of the raw cell values does not show in the timings.
+
 ## Version 0.2.0
 
 | case | layout | LOS | time | of which velocity-axis pass | extra memory |

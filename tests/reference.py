@@ -48,6 +48,7 @@ def ref_column(
     n = len(Tc)
     fa, fb = faces if faces is not None else ref_faces(z, dl)
     width = np.abs(fb - fa)
+    wrap = abs(fb[-1] - z[-1]) + abs(z[0] - fa[0])  # centre-to-centre across the periodic boundary
     ucm = LENGTH_UNITS[unit]
     lo, hi = R.logT_band(1e-3)
     nsub = [1] * n
@@ -73,11 +74,11 @@ def ref_column(
             if nk > 1:
                 if off < 0 and (k > 0 or periodic):
                     kn = k - 1 if k > 0 else n - 1
-                    d = abs(z[k] - z[kn]) if k > 0 else 0.5 * (width[k] + width[kn])
+                    d = abs(z[k] - z[kn]) if k > 0 else wrap
                     f = min(-off / d, 1.0)
                 elif off > 0 and (k < n - 1 or periodic):
                     kn = k + 1 if k < n - 1 else 0
-                    d = abs(z[kn] - z[k]) if k < n - 1 else 0.5 * (width[k] + width[kn])
+                    d = abs(z[kn] - z[k]) if k < n - 1 else wrap
                     f = min(off / d, 1.0)
             T, ne, nh = (math.exp((1 - f) * math.log(q[k]) + f * math.log(q[kn])) for q in (Tc, nec, nhc))
             v = -side * ((1 - f) * vc[k] + f * vc[kn])
