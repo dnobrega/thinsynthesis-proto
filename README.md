@@ -37,54 +37,135 @@ pytest
 
 Requirements: `numpy` and `numba`. Reading CHIANTI `.sav` tables also needs `scipy`, and saving to HDF5 needs `h5py`.
 
-## Quick start
+## What it computes
 
-### A spectral line
+For every cell along the line of sight (LOS), the emissivity is
+
+    ε = W(nₑ, n_H) · R(nₑ, T)
+
+- R is your table, interpolated bilinearly in (log nₑ, log T). It must include every factor except the density weight. For a CHIANTI line, that means R = Ab · G(T, nₑ).
+- W is the density weight, chosen with `weight=`. The default is nₑ·n_H.
+
+Each column then gives:
+
+| output | definition | when |
+|---|---|---|
+| `M0` | Σ ε·dl, the integrated signal | always |
+| `M1` | Σ ε·dl·v_D / M0, the emission-weighted Doppler velocity [km/s] | a velocity `v` is passed |
+| `M2` | √(Σ ε·dl·(σ² + v_D²) / M0 − M1²), the width [km/s] | a velocity `v` is passed |
+| `I`, `v`, `wavelength` | spectral cube Σ ε·dl·φ(v; v_D, σ) [M0 units per km/s] on the velocity axis `v` | `kind="line"` and `cube=True` |
+| `z_peak`, `z_mean`, `z_lo`, `z_hi`, `frac_band` | where along the LOS the signal comes from | `metrics=True` |
+| `tau` | total optical depth | `alpha` is passed |
+
+- v_D = −observer_side · v is the Doppler velocity, positive for a redshift.
+- σ² = k_B T/m + ξ² + σ_instr² is the Gaussian width. Its thermal part needs the ion mass `m_u`, so it exists only for lines.
+- The units of M0 are [R]·[W]·cm. For the default weight that is [R]·cm⁻⁵: erg cm⁻² s⁻¹ sr⁻¹ for a line in erg cm³ s⁻¹ sr⁻¹, or DN s⁻¹ pix⁻¹ for an AIA response in DN cm⁵ s⁻¹ pix⁻¹. `res.info["units"]` gives the result as text.
+
+## Use cases
+
+The kind of response decides what you get:
+
+| | `Response.line` | `Response.band` |
+|---|---|---|
+| typical table | a spectral line: Ab · G(T, nₑ) | an imager channel, a filter, a test response, EM in a T bin |
+| needs | `m_u`, and the velocity `v` in `synthesize` | nothing else; `v` is optional |
+| M0 | yes | yes |
+| M1, M2 | yes, with thermal + `xi` + `instr` width | only if `v` is passed; width without the thermal part |
+| spectral cube `I(v)` | yes (or `cube=False` for moments only) | no |
+
+The examples below assume 3D arrays `T`, `ne`, `nh` and `uz`, plus the LOS cell centres `z` and widths `dz` in Mm. The section [With bifrost-proto](#with-bifrost-proto) shows where they come from.
+
+### 1. A spectral line: cube and moments
 
 ```python
-import numpy as np
 from thinsynthesis import Response, synthesize
 
-# R(ne, T) on log10 axes, e.g. a CHIANTI G(T, ne) multiplied by the abundance
 line = Response.line(logT, G, logne, m_u=15.999, lambda0=1031.912, units="erg cm3 s-1 sr-1", name="O VI 1031")
+res = synthesize(line, T, ne, uz, nh=nh, coord=z, dl=dz, dv=1.0, xi=0.0, instr=0.0)
 
-res = synthesize(
-    line, T, ne, uz, nh=nh, los="z", coord=z_Mm, dl=dz_Mm, dv=1.0, xi=0.0, instr=0.0, metrics=True
-)
-
-res.I  # (nx, ny, nv) spectral cube, same memory order as T
-res.v  # Doppler velocity [km/s], > 0 = redshift (away from the observer)
-res.M0  # integrated intensity
-res.M1  # Doppler shift [km/s]
-res.M2  # line width [km/s]
-res.wavelength  # Angstrom, since lambda0 was given
-res.z_mean, res.z_lo, res.z_hi  # contribution heights
+res.M0  # erg cm-2 s-1 sr-1
+res.M1, res.M2  # km/s
+res.I  # (nx, ny, nv) cube, erg cm-2 s-1 sr-1 (km/s)-1, same memory order as T
+res.v  # (nv,) km/s, > 0 = redshift
+res.wavelength  # (nv,) lambda0 * (1 + v/c), in Angstrom here
 ```
 
-### A broad-band instrument channel
+What each argument of `Response.line` does:
+
+- **`logT`** (n_T,): the log₁₀ T [K] axis, strictly increasing. It can be non-uniform.
+- **`G`** (n_ne, n_T): the table R(nₑ, T). The emissivity of a cell is nₑ·n_H·G, so G must already include the elemental abundance. CHIANTI's `ch_synthetic, /goft` does **not** include it. For a table stored as (n_T, n_ne), pass `order="T_ne"`. For a density-independent line, give a 1D G with shape (n_T,) and no `logne`.
+- **`logne`** (n_ne,): the log₁₀ nₑ [cm⁻³] axis. Outside it, nₑ is clamped to the edge by default (`ne_outside`). Outside `logT`, R = 0 (`T_outside`).
+- **`m_u=15.999`**: the mass of the emitting ion in amu, here oxygen. It is only used for the thermal width k_B T/m of every contribution, which enters M2 and the cube.
+- **`lambda0=1031.912`**: the rest wavelength. It is optional and only used to return `res.wavelength = lambda0·(1 + v/c)` next to `res.v`. The velocities are computed without it.
+- **`units`, `name`**: labels only. They go to `res.info["units"]` and `res.info["response"]` and never change the numbers.
+
+Pass `cube=False` when only M0, M1 and M2 are needed. On a 512×512×453 snapshot this takes 0.27 s instead of 1.2 s with the cube.
+
+A CHIANTI table saved from IDL (`save, density, temperature, table`) can be read directly. The abundance is applied once:
+
+```python
+line = Response.from_chianti_sav("o_6_1031.sav", m_u=15.999, abund_dex=8.69, lambda0=1031.912)
+```
+
+### 2. An imager channel (AIA, XRT, …)
 
 ```python
 aia171 = Response.band(logT, R_table, logne, units="DN cm5 s-1 pix-1", ne_outside="zero", name="AIA 171")
-res = synthesize(aia171, T, ne, nh=nh, los="z", coord=z_Mm, dl=dz_Mm)
-res.M0  # DN s-1 pix-1 (no velocity needed)
+res = synthesize(aia171, T, ne, nh=nh, coord=z, dl=dz)
+res.M0  # DN s-1 pix-1; res.M1 = res.M2 = None, res.I = None
 ```
 
+Passing the velocity as well adds two diagnostics, the emission-weighted LOS velocity and its spread:
+
+```python
+res = synthesize(aia171, T, ne, uz, nh=nh, coord=z, dl=dz)
+res.M1  # km/s, Doppler velocity of the plasma seen by the channel
+res.M2  # km/s, spread of LOS velocities (+ xi, instr); no thermal width
+```
+
+An imager cannot measure these quantities. They are properties of the model, useful to interpret the M0 map.
+
+### 3. Designing or testing an instrument
+
+Any table works. For example, a channel with a Gaussian response in log T, centred at log T = 6.2, with no density dependence:
+
+```python
+import numpy as np
+
+logT = np.arange(4.0, 8.0, 0.01)
+R = 1e-27 * np.exp(-0.5 * ((logT - 6.2) / 0.15) ** 2)  # DN cm5 s-1 pix-1
+test = Response.band(logT, R, units="DN cm5 s-1 pix-1", name="test log T = 6.2")
+res = synthesize(test, T, ne, nh=nh, coord=z, dl=dz)
+```
+
+The weight does not have to be nₑ·n_H:
+- **`weight="ne2"`**: for example, R = 1 inside a temperature bin and 0 outside gives the emission measure ∫nₑ² dl of that bin. R is interpolated linearly, so the edges of the bin are smoothed over one step of the `logT` axis; use a fine axis.
+- **`weight="none"`**: the table is already an emissivity per unit volume.
+
 ### With bifrost-proto
+
+bifrost-proto returns F-ordered arrays in Mm and km/s, with z pointing up. They can be passed as they are: they are not copied and the maps come out F-ordered.
 
 ```python
 from bifrost_proto import BifrostData
 from bifrost_proto.responses import InstrumentResponseTable
 
+from thinsynthesis import Response, synthesize
+
 dd = BifrostData("run", fdir="/path/to/run")
 zsel = slice(0.0, None)  # heights >= 0 Mm
 T, ne, nh = (dd.get_var(q, snap, z=zsel) for q in ("tg", "ne", "nh"))
 uz = dd.get_var("u_z", snap, z=zsel, centered=True)  # km/s, z upwards
-z = dd.get_z(z=zsel)  # Mm
+z = dd.get_z(z=zsel)  # Mm; dl defaults to |gradient(z)|
 
 t = InstrumentResponseTable("aia171")
 aia171 = Response.band(t.logt, t.table, t.logne, ne_outside="zero")
-res = synthesize(aia171, T, ne, nh=nh, coord=z)  # F arrays in, F maps out
+res = synthesize(aia171, T, ne, uz, nh=nh, coord=z)  # observer above the box (observer_side=+1)
+res.M0  # DN s-1 pix-1, equal to bifrost-proto's aia171 integrated along z
+res.M1, res.M2  # km/s, because uz was passed
 ```
+
+For another LOS, pass `los="x"` with `coord=x` and the matching velocity `u_x`.
 
 ## Inputs and conventions
 

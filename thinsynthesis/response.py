@@ -46,14 +46,22 @@ class Response:
         (``order="T_ne"`` for (n_T, n_ne)). The orientation is never guessed from the
         shape: square tables are common (e.g. 101 x 101 CHIANTI tables).
     logne : 1D array, increasing, log10 n_e [cm^-3]; required for 2D tables.
-    kind : "line" (spectral line: velocity cube and moments) or "band" (maps only).
-    weight : density weight W: "ne_nh" (n_e n_H, default), "ne2", "ne", "nh" or "none".
-    m_u : emitter mass in atomic mass units (thermal width). Required for kind="line".
-    lambda0 : rest wavelength [Angstrom] of a line (optional, to build a wavelength axis).
+        R must contain every factor except the density weight W: e.g. for a CHIANTI
+        line, R = Ab * G(T, n_e), with the elemental abundance Ab relative to H.
+    kind : "line": a spectral line; gives M0, M1, M2 and the spectral cube I(v), and
+        needs m_u and the LOS velocity. "band": no spectral dimension (an imager channel,
+        a test response); gives M0, plus M1/M2 if a velocity is passed, never a cube.
+    weight : density weight W: "ne_nh" (n_e n_H, default), "ne2", "ne", "nh" or "none"
+        (the table is already an emissivity per unit volume).
+    m_u : mass of the emitting ion in atomic mass units (O: 15.999, Fe: 55.845). Only
+        used for the thermal width sigma_th^2 = k_B T / m. Required for kind="line".
+    lambda0 : rest wavelength of a line (optional). Only used to return
+        ``wavelength = lambda0 * (1 + v/c)`` alongside the velocity axis.
     T_outside, ne_outside : "zero" or "clamp" beyond the table axes. Defaults: R = 0
         outside the T axis (the ion/instrument does not respond), n_e clamped to the edge.
     units : free text with the units of R (e.g. "erg cm3 s-1 sr-1", "DN cm5 s-1 pix-1").
-    name : label.
+        Metadata only: copied to ``result.info["units"]``, never used in the computation.
+    name : free label, copied to ``result.info["response"]``.
     """
 
     logT: np.ndarray

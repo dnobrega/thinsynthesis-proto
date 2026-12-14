@@ -16,16 +16,22 @@ from .response import WEIGHTS, Response
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
+# units of W * dl (dl in cm) for each density weight
+WEIGHT_UNITS = {"ne_nh": " cm^-5", "ne2": " cm^-5", "ne": " cm^-2", "nh": " cm^-2", "none": " cm"}
+
+
 @dataclass
 class SynthesisResult:
     """Output maps have the transverse shape of the input (LOS axis removed), in the same
     memory order as the input temperature (F input -> F maps and F cube).
 
-    I    : (n_a, n_b, nv) spectral cube [response units * cm^-5 * cm / (km/s)], or None
+    M0   : integrated signal, sum of eps*dl with eps = W*R. Units: [R] * [W] * cm, e.g.
+           [R] cm^-5 for the default weight n_e n_H (see ``info["units"]``).
+    M1, M2 : emission-weighted Doppler velocity and width [km/s] (analytic); None when
+           no velocity was given. For kind='band' M2 has no thermal part.
+    I    : (n_a, n_b, nv) spectral cube [M0 units / (km/s)], kind='line' only, else None
     v    : (nv,) Doppler velocity [km/s], > 0 = away from the observer (redshift), or None
-    wavelength : (nv,) [Angstrom] when the response has lambda0, else None
-    M0   : integrated intensity [response units * cm^-5 * cm] (exact sum of eps*dl)
-    M1, M2 : emission-weighted Doppler velocity and line width [km/s] (analytic)
+    wavelength : (nv,) lambda0 * (1 + v/c), in the units of lambda0, if it was given
     metrics (optional): z_peak, z_mean, z_lo, z_hi, frac_band in the LOS length unit
     tau  : total optical depth along the LOS (only with absorption)
     """
@@ -352,9 +358,7 @@ def synthesize(
         "response": response.name,
         "kind": response.kind,
         "weight": response.weight,
-        "units": f"[{response.units}] * cm^-5 * cm"
-        if response.weight == "ne_nh"
-        else f"[{response.units}] * W * cm",
+        "units": f"[{response.units or 'R'}]{WEIGHT_UNITS[response.weight]} (M0)",
         "length_unit": length_unit,
         "los_axis": ax,
         "observer_side": observer_side,
