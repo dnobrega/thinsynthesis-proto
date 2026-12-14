@@ -20,6 +20,16 @@ Everything that runs per cell runs in a single Numba kernel, one column at a tim
 
 No 3D temporary arrays are created.
 
+**Author:** Daniel Nóbrega-Siverio (Université Paris-Saclay, CEA, AIM; Rosseland
+Centre for Solar Physics, University of Oslo).
+
+**Contributors:**
+
+- Claude Opus 5.5 (Anthropic), AI assistant: code development, bug fixes, testing,
+  packaging and documentation.
+- ChatGPT 6.2 (OpenAI), AI assistant: code review, numerical optimization,
+  code review and documentation.
+
 ## Installation
 
 ```bash
@@ -31,7 +41,7 @@ For development:
 ```bash
 git clone https://github.com/dnobrega/thinsynthesis-proto.git
 cd thinsynthesis-proto
-pip install -e ".[test]"
+pip install -e .
 pytest
 ```
 
@@ -61,7 +71,7 @@ Each column then gives:
 - σ² = k_B T/m + ξ² + σ_instr² is the Gaussian width. Its thermal part needs the ion mass `m_u`, so it exists only for lines.
 - The units of M0 are [R]·[W]·cm. For the default weight that is [R]·cm⁻⁵: erg cm⁻² s⁻¹ sr⁻¹ for a line in erg cm³ s⁻¹ sr⁻¹, or DN s⁻¹ pix⁻¹ for an AIA response in DN cm⁵ s⁻¹ pix⁻¹. `res.info["units"]` gives the result as text.
 
-## Use cases
+## Quick start
 
 The kind of response decides what you get:
 
@@ -244,3 +254,27 @@ On a 512×512×453 Bifrost snapshot read with bifrost-proto, M0 for AIA 171 matc
 ## License and citation
 
 BSD 3-Clause ([LICENSE](LICENSE)). Please cite the repository using [CITATION.cff](CITATION.cff).
+
+
+## References
+
+- The H I, He I, and He II ground-state photoionization cross sections
+are computed using Equation (1) and Table 1 of
+[Verner et al. (1996)](https://doi.org/10.1086/177435).
+- The He I fit is based on the absolute measurements of
+[Samson et al. (1994)](https://doi.org/10.1088/0953-4075/27/5/008).
+
+- For the solar EUV absorption model, see
+[Anzer & Heinzel (2005)](https://doi.org/10.1086/427817).
+Their Equation (1) has a typographical error in the neutral-helium
+term, which should read `sigma_HeI * N_HeI`.
+
+## Acknowledgements
+
+This research has been supported by the European Research Council through the
+Synergy Grant number 810218 ("The Whole Sun", ERC-2018-SyG); by the Centre
+National d'Etudes Spatiales (CNES) Solar Orbiter project; by the Research
+Council of Norway through its Centres of Excellence scheme, project number
+262622; and by grant CEX2025-001609-S, awarded to the Instituto de Astrofísica
+de Canarias under the Severo Ochoa Centre of Excellence program and funded by
+MICIU/AEI/10.13039/501100011033.
