@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0
+
+Changes after an external review of 0.1.0.
+
+**Fixed**
+- The automatic velocity axis could leave emission out of the cube. It was built from the temperature band of R and ignored the outside-the-table policy (`T_outside="clamp"`) and the density weight. A first moments-only pass now finds the velocity extent of every contribution the cube receives; Σ I·dv = M0 is tested.
+- Uniform table axes stored in float32 could lose the last node (R = 0 at a valid temperature). Bounds and weights now use the tabulated nodes; the uniform case only guesses the index.
+- `ne=None` was read out of bounds. It is now rejected unless the table is R(T) with weight `"nh"` or `"none"`, and then n_e is never read.
+- Invalid options (`n_sub_max=0` crashed the process; `dv`, `v_range`, `observer_side`, `profile`, `k_sigma`, quantiles, …) are rejected before any computation.
+- NaN/inf in T, nₑ, n_H, v or α no longer give a silent zero or a NaN τ next to a finite M0: the whole column is NaN, and `info["n_nonfinite_columns"]` counts such columns.
+- Contribution metrics on stretched grids: cells now span explicit faces (midpoints by default, or `faces=`), so they neither overlap nor leave gaps.
+
+**Changed**
+- `profile="bin"` is the default. It is as fast as `"sample"` (bin averages from the sampled Gaussian with a per-column Euler–Maclaurin correction, `erf` only for narrow profiles) and conserves flux for any `dv`.
+- `Response.from_chianti_sav` requires `abund_dex` (`None` only for tables that already include the abundance).
+- Negative response tables are rejected.
+
+**Added**
+- `faces=` in `synthesize`; `Response.from_bifrost_proto(name)`, which reads the weight and units from the table metadata; `SynthesisResult.I_lambda()`; `max_cube_gb` and `crop_copy`.
+- README: the two normalisations of instrument tables (nₑ·n_H vs nₑ²).
+
+
 ## 0.1.0
 
 First version. It grows out of the spectral-cube-proto prototype.

@@ -54,6 +54,7 @@ def main():
     ap.add_argument("--los", default="z")
     ap.add_argument("--old", default=None)
     ap.add_argument("--save", default=None)
+    ap.add_argument("--profile", default="bin")
     a = ap.parse_args()
 
     L = lambda n: np.load(os.path.join(a.cache, n + ".npy"))
@@ -70,7 +71,18 @@ def main():
     if a.case in ("line", "moments"):
         R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=1031.912, name="O VI-like")
         run = lambda T, ne, nh, v: ts.synthesize(
-            R, T, ne, v, nh=nh, los=a.los, coord=coord, dl=dl, cube=(a.case == "line"), dv=1.0, crop_rel=1e-6
+            R,
+            T,
+            ne,
+            v,
+            nh=nh,
+            los=a.los,
+            coord=coord,
+            dl=dl,
+            cube=(a.case == "line"),
+            dv=1.0,
+            crop_rel=1e-6,
+            profile=a.profile,
         )
     elif a.case == "aia171":
         from bifrost_proto.responses import InstrumentResponseTable
@@ -123,6 +135,9 @@ def main():
     if a.case != "old" and out.I is not None:
         res["nv"] = int(out.I.shape[-1])
         res["cube_order"] = "F" if out.I.flags.f_contiguous else "C"
+        res["profile"] = a.profile
+        res["t_vaxis_s"] = round(out.info["time_velocity_axis"], 3)
+        res["flux_cube_over_M0"] = float(out.I.astype(np.float64).sum() / np.nansum(M0.astype(np.float64)))
     if a.case == "aia171":
         e = L("aia171")
         if a.los == "z":

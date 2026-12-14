@@ -27,6 +27,11 @@
 - A spatial PSF and pixel rebinning of the maps and the cube.
 - Noise models (photon and read noise) with given exposure times and effective areas.
 
+## Large cubes
+
+- Writing the cube by blocks of rows straight to HDF5/Zarr, so a cube larger than memory can be produced (today `max_cube_gb` stops it before allocation).
+- Choosing the velocity axis before allocation from a flux threshold (today `crop_rel` trims after the run).
+
 ## Geometry
 
 - Lines of sight that are not aligned with an axis. This needs resampling or ray-marching through the cube.

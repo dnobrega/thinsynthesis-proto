@@ -73,7 +73,7 @@ The kind of response decides what you get:
 | M1, M2 | yes, with thermal + `xi` + `instr` width | only if `v` is passed; width without the thermal part |
 | spectral cube `I(v)` | yes (or `cube=False` for moments only) | no |
 
-The examples below assume 3D arrays `T`, `ne`, `nh` and `uz`, plus the LOS cell centres `z` and widths `dz` in Mm. The section [With bifrost-proto](#with-bifrost-proto) shows where they come from.
+The examples below assume 3D arrays `T`, `ne`, `nh` and `uz`, plus the LOS cell centres `z` in Mm (cell faces default to the midpoints between centres). The section [With bifrost-proto](#with-bifrost-proto) shows where they come from.
 
 ### 1. A spectral line: cube and moments
 
@@ -81,7 +81,7 @@ The examples below assume 3D arrays `T`, `ne`, `nh` and `uz`, plus the LOS cell 
 from thinsynthesis import Response, synthesize
 
 line = Response.line(logT, G, logne, m_u=15.999, lambda0=1031.912, units="erg cm3 s-1 sr-1", name="O VI 1031")
-res = synthesize(line, T, ne, uz, nh=nh, coord=z, dl=dz, dv=1.0, xi=0.0, instr=0.0)
+res = synthesize(line, T, ne, uz, nh=nh, coord=z, dv=1.0, xi=0.0, instr=0.0)
 
 res.M0  # erg cm-2 s-1 sr-1
 res.M1, res.M2  # km/s
@@ -99,9 +99,9 @@ What each argument of `Response.line` does:
 - **`lambda0=1031.912`**: the rest wavelength. It is optional and only used to return `res.wavelength = lambda0·(1 + v/c)` next to `res.v`. The velocities are computed without it.
 - **`units`, `name`**: labels only. They go to `res.info["units"]` and `res.info["response"]` and never change the numbers.
 
-Pass `cube=False` when only M0, M1 and M2 are needed. On a 512×512×453 snapshot this takes 0.27 s instead of 1.2 s with the cube.
+Pass `cube=False` when only M0, M1 and M2 are needed. On a 512×512×453 snapshot this takes 0.28 s instead of 1.45 s with the cube.
 
-A CHIANTI table saved from IDL (`save, density, temperature, table`) can be read directly. The abundance is applied once:
+A CHIANTI table saved from IDL (`save, density, temperature, table`) can be read directly. `abund_dex` (log₁₀ abundance with H = 12) is required, because `/goft` tables do not include it; pass `abund_dex=None` only if your saved table already does:
 
 ```python
 line = Response.from_chianti_sav("o_6_1031.sav", m_u=15.999, abund_dex=8.69, lambda0=1031.912)
@@ -109,16 +109,30 @@ line = Response.from_chianti_sav("o_6_1031.sav", m_u=15.999, abund_dex=8.69, lam
 
 ### 2. An imager channel (AIA, XRT, …)
 
+**Check how the table is normalised.** Two conventions with identical units are in use:
+- signal = nₑ·n_H·R: the bifrost-proto tables, which declare it in their metadata (`response_definition`). Use the default `weight="ne_nh"`.
+- signal = nₑ²·R, i.e. R per unit EM = ∫nₑ² dl, as returned for instance by `aia_get_response(/temp)` in SolarSoft. Use `weight="ne2"`.
+
+Mixing them up changes the intensity by the factor n_H/nₑ ≈ 0.85 (15 %) in a fully ionised plasma.
+
+The bifrost-proto tables can be loaded with their weight and units read from the metadata:
+
+```python
+aia171 = Response.from_bifrost_proto("aia171")  # weight="ne_nh", R = 0 outside both axes
+```
+
+With a table of your own:
+
 ```python
 aia171 = Response.band(logT, R_table, logne, units="DN cm5 s-1 pix-1", ne_outside="zero", name="AIA 171")
-res = synthesize(aia171, T, ne, nh=nh, coord=z, dl=dz)
+res = synthesize(aia171, T, ne, nh=nh, coord=z)
 res.M0  # DN s-1 pix-1; res.M1 = res.M2 = None, res.I = None
 ```
 
 Passing the velocity as well adds two diagnostics, the emission-weighted LOS velocity and its spread:
 
 ```python
-res = synthesize(aia171, T, ne, uz, nh=nh, coord=z, dl=dz)
+res = synthesize(aia171, T, ne, uz, nh=nh, coord=z)
 res.M1  # km/s, Doppler velocity of the plasma seen by the channel
 res.M2  # km/s, spread of LOS velocities (+ xi, instr); no thermal width
 ```
@@ -135,7 +149,7 @@ import numpy as np
 logT = np.arange(4.0, 8.0, 0.01)
 R = 1e-27 * np.exp(-0.5 * ((logT - 6.2) / 0.15) ** 2)  # DN cm5 s-1 pix-1
 test = Response.band(logT, R, units="DN cm5 s-1 pix-1", name="test log T = 6.2")
-res = synthesize(test, T, ne, nh=nh, coord=z, dl=dz)
+res = synthesize(test, T, ne, nh=nh, coord=z)
 ```
 
 The weight does not have to be nₑ·n_H:
@@ -148,7 +162,6 @@ bifrost-proto returns F-ordered arrays in Mm and km/s, with z pointing up. They 
 
 ```python
 from bifrost_proto import BifrostData
-from bifrost_proto.responses import InstrumentResponseTable
 
 from thinsynthesis import Response, synthesize
 
@@ -156,10 +169,9 @@ dd = BifrostData("run", fdir="/path/to/run")
 zsel = slice(0.0, None)  # heights >= 0 Mm
 T, ne, nh = (dd.get_var(q, snap, z=zsel) for q in ("tg", "ne", "nh"))
 uz = dd.get_var("u_z", snap, z=zsel, centered=True)  # km/s, z upwards
-z = dd.get_z(z=zsel)  # Mm; dl defaults to |gradient(z)|
+z = dd.get_z(z=zsel)  # Mm; cell faces default to the midpoints
 
-t = InstrumentResponseTable("aia171")
-aia171 = Response.band(t.logt, t.table, t.logne, ne_outside="zero")
+aia171 = Response.from_bifrost_proto("aia171")  # same table as InstrumentResponseTable("aia171")
 res = synthesize(aia171, T, ne, uz, nh=nh, coord=z)  # observer above the box (observer_side=+1)
 res.M0  # DN s-1 pix-1, equal to bifrost-proto's aia171 integrated along z
 res.M1, res.M2  # km/s, because uz was passed
@@ -176,19 +188,26 @@ For another LOS, pass `los="x"` with `coord=x` and the matching velocity `u_x`.
 | hydrogen density | `nh`, or `rho` with `grph` (n_H = ρ/grph is computed on the fly) | cm⁻³; g cm⁻³ and g |
 | velocity along the LOS axis | `v` | km s⁻¹ |
 | absorption coefficient (optional) | `alpha` | cm⁻¹ |
-| LOS cell centres and widths | `coord`, `dl` (default \|∇coord\|) | `length_unit`: `"Mm"` (default), `"km"` or `"cm"` |
+| LOS cell centres, and faces or widths | `coord`, and optionally `faces` (n+1 values) or `dl` | `length_unit`: `"Mm"` (default), `"km"` or `"cm"` |
 
 - **Memory layout.** 3D inputs can be C-ordered, F-ordered or strided views (slices, transposes), in float32 or float64. They are never copied or modified. Outputs follow the layout of `T`: F in gives F out, as bifrost-proto expects. Internally the kernel parallelises over the transverse axis with the largest stride and reads tiles of 64 columns along contiguous memory.
 - **Observer and sign.** The observer sits at the `observer_side` end of the LOS axis. The default `+1` means above the box for `los="z"` with z pointing up. The Doppler velocity is v_D = −observer_side · v, so v_D > 0 is a redshift. The cube and M1 use the same sign.
-- **Integration rule.** The rule is cell-centred: every cell contributes ε·dl with its own width. **Refinement** is triggered by jumps in log₁₀T between neighbouring cells that exceed `refine_dlogT` (0.05 dex) and overlap the response temperature band. Such a cell is split into ⌈jump/refine_dlogT⌉ sub-cells, at most `n_sub_max`. Inside the sub-cells, T, nₑ, n_H and α are interpolated log-linearly and v linearly. The criterion is in dex per cell, so it does not depend on the length unit or the grid stretching. The sub-cell widths always add up to dl, so a smooth atmosphere gives the same integral with or without refinement. Neighbours wrap around for x/y (`periodic` defaults to True for those axes).
-- **Response tables.** The table is either R(T), with shape (n_T,), or R(nₑ, T), with shape (n_ne, n_T); pass `order="T_ne"` for the transposed layout. The orientation is **never guessed from the shape**: square tables, such as the 101×101 CHIANTI ones, would be ambiguous. Axes can be uniform (constant-time lookup) or non-uniform (binary search). Beyond the axes, R is 0 outside T and nₑ is clamped by default; both can be changed with `T_outside` and `ne_outside` (`"zero"` or `"clamp"`). The density weight is `weight=`:
+- **Cells.** Cell k spans its two faces. By default the faces are the midpoints between centres, and the end cells are mirrored, so the widths equal |∇coord|. On a stretched grid a cell is then not symmetric about its centre, and the faces, not the centre, fix the sub-cell positions and the contribution metrics. You can pass your own `faces` (for example the staggered grid of the simulation), or `dl`, in which case cells are centre ± dl/2; on stretched grids such cells overlap or leave gaps, so `faces` is preferred.
+- **Integration rule.** The rule is cell-centred: every cell contributes ε·dl with its own values and width. **Refinement** is triggered by jumps in log₁₀T between neighbouring cells that exceed `refine_dlogT` (0.05 dex) and overlap the response temperature band. Such a cell is split into ⌈jump/refine_dlogT⌉ sub-cells, at most `n_sub_max`. Inside the sub-cells, T, nₑ, n_H and α are interpolated log-linearly and v linearly. The criterion is in dex per cell, so it does not depend on the length unit or the grid stretching. The sub-cells split the cell between its faces, each sample is taken at the sub-cell midpoint (interpolated from the centre towards the neighbour on that side), and the widths add up to dl, so a smooth atmosphere gives the same integral with or without refinement. Neighbours wrap around for x/y (`periodic` defaults to True for those axes).
+- **Response tables.** The table is either R(T), with shape (n_T,), or R(nₑ, T), with shape (n_ne, n_T); pass `order="T_ne"` for the transposed layout. The orientation is **never guessed from the shape**: square tables, such as the 101×101 CHIANTI ones, would be ambiguous. Axes can be uniform (constant-time index guess) or non-uniform (binary search); in both cases the bounds and the interpolation weights use the tabulated nodes, so float32 axes from IDL are reproduced exactly at every node. Negative values are rejected. Beyond the axes, R is 0 outside T and nₑ is clamped by default; both can be changed with `T_outside` and `ne_outside` (`"zero"` or `"clamp"`). The density weight is `weight=`:
   - `"ne_nh"` (default) for lines and instruments;
   - `"ne2"`;
   - `"ne"`;
   - `"nh"`;
   - `"none"`, when the table is already an emissivity.
-- **CHIANTI.** `Response.from_chianti_sav(path, m_u=..., abund_dex=...)` reads tables built with `ch_synthetic, /goft`. That G(T) contains neither the elemental abundance nor n_H/nₑ, so the abundance is applied once and the weight is nₑ·n_H.
-- **Line profile.** The profile is a Gaussian with σ² = k_B T/m + ξ² + σ_instr². With `profile="sample"` it is sampled at the bin centres using a Gaussian recurrence, which needs only three `exp` calls per contribution. With `profile="bin"` it is integrated over each bin with `erf`, which conserves flux even when σ ≲ dv. M0, M1 and M2 are computed analytically from the contributions, so they do not depend on dv. With the default `v_range=None`, the velocity axis covers every cell in the response temperature band.
+- **CHIANTI.** `Response.from_chianti_sav(path, m_u=..., abund_dex=...)` reads tables built with `ch_synthetic, /goft`. That G(T) contains neither the elemental abundance nor n_H/nₑ, so `abund_dex` is required, the abundance is applied once and the weight is nₑ·n_H.
+- **Line profile.** The profile is a Gaussian with σ² = k_B T/m + ξ² + σ_instr², truncated at ±`k_sigma`·σ (5 by default, e^(−12.5) ≈ 4×10⁻⁶ of the peak).
+  - `profile="bin"` (default): the cube holds the average of each Gaussian over each bin, so Σ I·dv = M0 for any `dv`. Resolved contributions (dv ≤ σ/4) are sampled with a Gaussian recurrence (three `exp` per contribution) and corrected to bin averages once per column (Euler–Maclaurin in central differences, error ≤ 1.3×10⁻⁶ of the peak); narrower ones use exact `erf` bin integrals. It costs the same as `"sample"`.
+  - `profile="sample"`: the Gaussian at the bin centres. It only conserves flux when dv ≲ σ; with dv = 100 km/s and a narrow line, Σ I·dv can be several times M0.
+  - M0, M1 and M2 are computed analytically from the contributions, so they never depend on `dv`.
+- **Velocity axis.** With the default `v_range=None`, a first moments-only pass finds, column by column, the velocity extent (centroid ± k_sigma·σ) of every contribution the cube will receive, so no emission falls outside the axis, whatever the table policy or the density weight. It adds about the cost of a moments-only run. Giving `v_range` skips it. `max_cube_gb` (8 by default) stops a cube that would be too large before it is allocated. `crop_rel` trims the empty ends of the axis; the result is a view of the full buffer unless `crop_copy=True`.
+- **Spectral units.** `res.I` is per km/s. `res.I_lambda()` returns it per unit of `lambda0` (I_λ = I_v·c/λ₀, a new array).
+- **Invalid and non-finite inputs.** Options are validated before any computation. A column with NaN or ±inf in T, nₑ, n_H, v or α gives NaN in all its outputs (maps, cube, metrics, τ) and does not affect the others; `res.info["n_nonfinite_columns"]` counts them. `ne` may be omitted (`None`) only for an R(T) table with weight `"nh"` or `"none"`.
 - **Absorption (experimental).** If `alpha` (cm⁻¹) is given, each contribution is attenuated by exp(−τ) towards the observer. The attenuation is exact for a source that is constant inside the sample: (1−e^{−Δτ})/Δτ. It is a grey continuum, the same at every velocity, and `res.tau` returns the total optical depth. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Validation
@@ -199,12 +218,14 @@ The test suite (`pytest`) covers:
   - an exponential T(z) with refinement;
   - a decreasing coordinate;
   - a uniform slab with absorption, observed from both sides;
-  - contribution quantiles.
+  - contribution quantiles and band fractions on stretched grids;
+  - bin-integrated profiles against exact `erf` integrals, and Σ I·dv = M0 for any `dv`.
 - **A slow, independent pure-Python reference** run on random stretched boxes, with and without refinement, for x, y and z.
 - **Layout independence**: C, F, strided, transposed and float64 inputs give identical results.
-- **Response tables**: interpolation, non-uniform axes, the outside-the-table policies and the orientation checks.
+- **Response tables**: interpolation, non-uniform axes, float32 axes up to the last node, the outside-the-table policies and the orientation checks.
+- **Robustness**: invalid options, non-finite inputs, cube memory limits, and emission that the old temperature-band velocity axis lost (clamped temperatures, dense cells weak in R).
 
-On a 512×512×453 Bifrost snapshot read with bifrost-proto, M0 for AIA 171 matches bifrost-proto's own `aia171` emissivity integrated along z to 2.6×10⁻⁶ relative. Timings are in [bench/RESULTS.md](bench/RESULTS.md).
+On a 512×512×453 Bifrost snapshot read with bifrost-proto, M0 for AIA 171 matches bifrost-proto's own `aia171` emissivity integrated along z to 3.8×10⁻⁵ relative (median 3.3×10⁻⁵). The difference comes from bifrost-proto's lookup, which assumes an exactly uniform axis: at the table nodes it deviates from the tabulated values by up to 1.9×10⁻⁵, while thinsynthesis reproduces them exactly. Timings are in [bench/RESULTS.md](bench/RESULTS.md).
 
 ## License and citation
 

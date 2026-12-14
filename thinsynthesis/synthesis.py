@@ -31,7 +31,8 @@ class SynthesisResult:
            no velocity was given. For kind='band' M2 has no thermal part.
     I    : (n_a, n_b, nv) spectral cube [M0 units / (km/s)], kind='line' only, else None
     v    : (nv,) Doppler velocity [km/s], > 0 = away from the observer (redshift), or None
-    wavelength : (nv,) lambda0 * (1 + v/c), in the units of lambda0, if it was given
+    wavelength : (nv,) lambda0 * (1 + v/c), in the units of lambda0, if it was given.
+           I stays per km/s; ``I_lambda()`` converts it to per unit of lambda0.
     metrics (optional): z_peak, z_mean, z_lo, z_hi, frac_band in the LOS length unit
     tau  : total optical depth along the LOS (only with absorption)
     """
@@ -53,6 +54,14 @@ class SynthesisResult:
     def __getitem__(self, key):
         return getattr(self, key)
 
+    def I_lambda(self):
+        """Spectral cube per unit wavelength: I_lambda = I_v * c / lambda0 (c in km/s), in
+        [M0 units / unit of lambda0]. Returns a new array (same memory order as I)."""
+        lam0 = self.info.get("lambda0")
+        if self.I is None or not lam0:
+            raise ValueError("I_lambda needs a spectral cube and a response with lambda0")
+        return self.I * np.float32(C_KMS / lam0)
+
     def to_dict(self):
         return {k: v for k, v in self.__dict__.items() if v is not None}
 
@@ -66,6 +75,87 @@ def _los_axis(los, ndim):
     if not -ndim <= ax < ndim:
         raise ValueError(f"los axis {los} out of range for {ndim}D arrays")
     return ax % ndim
+
+
+def _cell_faces(ll, dl, faces, dirn):
+    """Return (fa, fb): the two faces of every cell, as coordinate values, fa on the
+    side of index k-1 and fb on the side of k+1."""
+    n = ll.size
+    if faces is not None:
+        if dl is not None:
+            raise ValueError("give either faces or dl, not both")
+        fc = np.asarray(faces, dtype=np.float64).ravel()
+        if fc.size != n + 1 or not np.all(np.isfinite(fc)):
+            raise ValueError(f"faces must have n_los + 1 = {n + 1} finite values")
+        if not np.all(np.diff(fc) * dirn > 0):
+            raise ValueError("faces must be strictly monotonic in the same direction as coord")
+        if not np.all((ll - fc[:-1]) * dirn >= 0) or not np.all((fc[1:] - ll) * dirn >= 0):
+            raise ValueError("every coord value must lie between its two faces")
+        return fc[:-1].copy(), fc[1:].copy()
+    if dl is not None:
+        w = np.asarray(dl, dtype=np.float64).ravel()
+        if w.size != n or not np.all(np.isfinite(w)) or np.any(w <= 0):
+            raise ValueError("dl must have the LOS length and be finite and > 0")
+        return ll - 0.5 * dirn * w, ll + 0.5 * dirn * w
+    if n < 2:
+        raise ValueError("a single-cell LOS needs dl or faces")
+    mid = 0.5 * (ll[1:] + ll[:-1])
+    fc = np.concatenate(([2 * ll[0] - mid[0]], mid, [2 * ll[-1] - mid[-1]]))
+    return fc[:-1], fc[1:]
+
+
+def _validate_options(
+    observer_side,
+    dv,
+    v_range,
+    profile,
+    refine_dlogT,
+    n_sub_max,
+    k_sigma,
+    eps_cut_rel,
+    band_frac,
+    quantiles,
+    xi,
+    instr,
+    crop_rel,
+    z_band,
+    max_cube_gb,
+):
+    def pos(name, x):
+        if not (isinstance(x, (int, float, np.number)) and math.isfinite(x) and x > 0):
+            raise ValueError(f"{name} must be a finite number > 0, got {x!r}")
+
+    if observer_side not in (1, -1):
+        raise ValueError("observer_side must be +1 or -1")
+    pos("dv", dv)
+    pos("refine_dlogT", refine_dlogT)
+    pos("k_sigma", k_sigma)
+    if profile not in ("bin", "sample"):
+        raise ValueError("profile must be 'bin' or 'sample'")
+    if int(n_sub_max) != n_sub_max or n_sub_max < 1:
+        raise ValueError("n_sub_max must be an integer >= 1")
+    if v_range is not None:
+        lo, hi = map(float, v_range)
+        if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+            raise ValueError("v_range must be finite with vmin < vmax")
+    if not 0.0 <= eps_cut_rel < 1.0:
+        raise ValueError("eps_cut_rel must be in [0, 1)")
+    if not 0.0 < band_frac < 1.0:
+        raise ValueError("band_frac must be in (0, 1)")
+    q0, q1 = map(float, quantiles)
+    if not 0.0 <= q0 <= q1 <= 1.0:
+        raise ValueError("quantiles must satisfy 0 <= q_lo <= q_hi <= 1")
+    for name, x in (("xi", xi), ("instr", instr)):
+        if not (math.isfinite(x) and x >= 0):
+            raise ValueError(f"{name} must be finite and >= 0")
+    if crop_rel is not None and not 0.0 < crop_rel < 1.0:
+        raise ValueError("crop_rel must be in (0, 1)")
+    if z_band is not None:
+        z1, z2 = map(float, z_band)
+        if not (math.isfinite(z1) and math.isfinite(z2) and z1 < z2):
+            raise ValueError("z_band must be (z1, z2) with z1 < z2")
+    if max_cube_gb is not None:
+        pos("max_cube_gb", max_cube_gb)
 
 
 def _check_3d(name, a, shape):
@@ -88,6 +178,7 @@ def synthesize(
     los="z",
     coord,
     dl=None,
+    faces=None,
     nh=None,
     rho=None,
     grph=None,
@@ -102,9 +193,11 @@ def synthesize(
     xi=0.0,
     instr=0.0,
     k_sigma=5.0,
-    profile="sample",
+    profile="bin",
     eps_cut_rel=1e-8,
     crop_rel=None,
+    crop_copy=False,
+    max_cube_gb=8.0,
     # refinement
     refine=True,
     refine_dlogT=0.05,
@@ -122,7 +215,8 @@ def synthesize(
     float32 or float64; never copied)
     ------
     T  : temperature [K]
-    ne : electron density [cm^-3]
+    ne : electron density [cm^-3]. May be None only for an R(T) table (1D) with weight
+         'nh' or 'none', which never use n_e.
     v  : velocity component along the LOS axis [km/s] (needed for kind='line')
     nh : hydrogen density [cm^-3], or give ``rho`` [g cm^-3] and ``grph`` [g per H atom]
          instead (n_H = rho/grph, computed on the fly). Needed by weights 'ne_nh' and 'nh'.
@@ -132,7 +226,13 @@ def synthesize(
     --------
     los   : 'x' | 'y' | 'z' or axis index of the LOS in the arrays
     coord : 1D cell-centre coordinates along the LOS (strictly monotonic), in length_unit
-    dl    : 1D cell widths along the LOS (default |gradient(coord)|), in length_unit
+    faces : optional 1D cell faces (n_los + 1 values, monotonic like coord, each centre
+        inside its cell). Default: midpoints between centres, and the end cells mirrored
+        (widths = |gradient(coord)|). Faces fix the integration widths, the sub-cell
+        positions and the contribution metrics; on stretched grids a cell is not
+        symmetric about its centre.
+    dl    : 1D cell widths, alternative to ``faces``: cells are then centre +- dl/2 (they
+        may overlap or leave gaps on stretched grids; prefer ``faces``)
     length_unit : 'cm', 'km' or 'Mm' (bifrost-proto uses Mm)
     observer_side : +1 the observer is at the + end of the LOS axis (e.g. above the box for
         LOS z with z upwards), -1 at the - end. Doppler v_D = -observer_side * v.
@@ -141,14 +241,20 @@ def synthesize(
     Spectral options (kind='line')
     ----------------
     cube : compute I(v) (False: only moments, much faster)
-    dv, v_range : velocity bin [km/s] and optional (vmin, vmax); by default the range
-        covers every cell inside the response temperature band
+    dv, v_range : velocity bin [km/s] and optional (vmin, vmax). By default a first
+        moments-only pass finds the velocity extent (centroid +- k_sigma widths) of every
+        contribution the cube will receive, so no emission falls outside the axis.
     xi, instr : non-thermal and instrumental Gaussian widths (1-sigma) [km/s]
-    profile : 'sample' (Gaussian at bin centres) or 'bin' (integrated over each bin)
+    profile : 'bin' (default; Gaussian integrated over each bin with erf: sum(I)*dv = M0
+        for any dv) or 'sample' (Gaussian evaluated at bin centres; faster, but only
+        conserves flux when dv is well below the narrowest width, dv <~ sigma)
     eps_cut_rel : contributions below this fraction of the column maximum are skipped
         in the cube (never in the moments)
     crop_rel : e.g. 1e-6 -> drop the velocity bins at both ends where max_xy I < crop_rel *
-        max(I). Returns a view (no copy); with F order the view stays F-contiguous.
+        max(I). By default the result is a view that keeps the full buffer alive;
+        ``crop_copy=True`` returns a compact copy (less retained memory, higher peak).
+    max_cube_gb : refuse (ValueError, before allocating) a cube larger than this; None
+        disables the check
 
     Refinement
     ----------
@@ -177,6 +283,26 @@ def synthesize(
     nh = _check_3d("nh", nh, shape)
     rho = _check_3d("rho", rho, shape)
     alpha = _check_3d("alpha", alpha, shape)
+
+    _validate_options(
+        observer_side,
+        dv,
+        v_range,
+        profile,
+        refine_dlogT,
+        n_sub_max,
+        k_sigma,
+        eps_cut_rel,
+        band_frac,
+        quantiles,
+        xi,
+        instr,
+        crop_rel,
+        z_band,
+        max_cube_gb,
+    )
+    if ne is None and (response.ne_dependent or response.weight not in ("nh", "none")):
+        raise ValueError("ne is required unless the table is R(T) (1D) and weight is 'nh' or 'none'")
 
     is_line = response.kind == "line"
     if is_line and v is None:
@@ -208,12 +334,11 @@ def synthesize(
     d = np.diff(ll)
     if nlos > 1 and not (np.all(d > 0) or np.all(d < 0)):
         raise ValueError("coord must be strictly monotonic")
-    dl = np.abs(np.gradient(ll)) if dl is None and nlos > 1 else np.asarray(dl, dtype=np.float64).ravel()
-    if dl.size != nlos or not np.all(np.isfinite(dl)) or np.any(dl <= 0):
-        raise ValueError("dl must have the LOS length and be finite and > 0")
+    dirn = 1.0 if (nlos < 2 or d[0] > 0) else -1.0
+    fa, fb = _cell_faces(ll, dl, faces, dirn)
+    dl = np.abs(fb - fa)
     if periodic is None:
         periodic = ax != 2
-    dirn = 1.0 if (nlos < 2 or d[0] > 0) else -1.0
     dist_next = np.ones(nlos)
     dist_next[:-1] = np.abs(d)
     if periodic:
@@ -226,7 +351,7 @@ def synthesize(
     row, other = (tr[0], tr[1]) if abs(st[tr[0]]) >= abs(st[tr[1]]) else (tr[1], tr[0])
     perm = (row, other, ax)
     P = lambda a: np.transpose(a, perm) if a is not None else K_DUMMY
-    Tp, NEp = P(T), P(ne)
+    Tp = P(T)
     inner_los = abs(Tp.strides[2]) <= abs(Tp.strides[1])
     n1 = Tp.shape[0]
 
@@ -249,33 +374,7 @@ def synthesize(
     lTlo, lThi = response.logT_band(band_frac)
     rargs = response.kernel_args()
 
-    # ---- velocity axis
-    do_cube = bool(cube) and is_line
-    t_v = timer()
-    if do_cube:
-        if v_range is None:
-            vmn = np.empty(n1)
-            vmx = np.empty(n1)
-            K.velocity_range(
-                Tp, P(v), vsign, lTlo, lThi, a_th, beta, float(k_sigma), bool(periodic), vmn, vmx
-            )
-            lo, hi = float(np.min(vmn)), float(np.max(vmx))
-            if not (math.isfinite(lo) and math.isfinite(hi)):
-                lo, hi = -dv, dv
-        else:
-            lo, hi = map(float, v_range)
-        vmin = math.floor(lo / dv) * dv
-        nv = round((math.ceil(hi / dv) * dv - vmin) / dv) + 1
-        v_axis = (vmin + dv * np.arange(nv)).astype(np.float32)
-        I_full = np.empty(tshape + (nv,), dtype=np.float32, order=order)
-        I_view = np.transpose(I_full, tperm + (2,))
-        cube_v_inner = abs(I_view.strides[2]) <= abs(I_view.strides[1])
-    else:
-        vmin, v_axis, I_full = 0.0, None, None
-        I_view = np.empty((1, 1, 1), dtype=np.float32)
-        cube_v_inner = True
-    t_v = timer() - t_v
-
+    # ---- maps
     M0v, M0 = new_map()
     M1v, M1 = new_map()
     M2v, M2 = new_map()
@@ -283,65 +382,103 @@ def synthesize(
     zev, ze = new_map(metrics)
     plv, pl = new_map(metrics)
     phv, ph = new_map(metrics)
-    fbv, fb = new_map(metrics)
+    fbv, fb_map = new_map(metrics)
     tav, ta = new_map(alpha is not None)
     use_band = bool(metrics) and z_band is not None
     z1, z2 = (float(z_band[0]), float(z_band[1])) if use_band else (0.0, 0.0)
 
+    def run(do_cube, do_vr, I_view, cube_v_inner, vmin, do_metrics, vlo, vhi):
+        K.synth_kernel(
+            Tp,
+            P(ne),
+            P(nh_arr),
+            P(v),
+            P(alpha),
+            ne is not None,
+            nh_arr is not None,
+            v is not None,
+            alpha is not None,
+            nh_scale,
+            WEIGHTS.index(response.weight),
+            ll,
+            fa,
+            fb,
+            ucm,
+            dist_next,
+            dirn,
+            bool(periodic),
+            vsign,
+            bool(inner_los),
+            bool(obs_rev),
+            bool(refine),
+            float(refine_dlogT),
+            int(n_sub_max),
+            lTlo,
+            lThi,
+            *rargs,
+            a_th,
+            beta,
+            do_cube,
+            do_vr,
+            float(vmin),
+            float(dv),
+            float(k_sigma),
+            profile == "bin",
+            float(eps_cut_rel),
+            bool(cube_v_inner),
+            do_metrics,
+            use_band,
+            z1,
+            z2,
+            float(quantiles[0]),
+            float(quantiles[1]),
+            I_view,
+            M0v,
+            M1v,
+            M2v,
+            zpv,
+            zev,
+            plv,
+            phv,
+            fbv,
+            tav,
+            vlo,
+            vhi,
+            numba.get_num_threads(),
+        )
+
+    dummy_map = np.empty((1, 1), dtype=np.float32)
+    dummy_cube = np.empty((1, 1, 1), dtype=np.float32)
+    do_cube = bool(cube) and is_line
+    t_v = timer()
+    if do_cube:
+        if v_range is None:
+            # pass 1 (moments only): velocity extent of every contribution the cube receives
+            vlo = np.empty((n1, Tp.shape[1]))
+            vhi = np.empty((n1, Tp.shape[1]))
+            run(False, True, dummy_cube, True, 0.0, False, vlo, vhi)
+            ok = np.isfinite(vlo) & np.isfinite(vhi)
+            lo, hi = (float(vlo[ok].min()), float(vhi[ok].max())) if ok.any() else (-dv, dv)
+        else:
+            lo, hi = map(float, v_range)
+        vmin = math.floor(lo / dv) * dv
+        nv = round((math.ceil(hi / dv) * dv - vmin) / dv) + 1
+        gb = 4.0 * nv * math.prod(tshape) / 1e9
+        if max_cube_gb is not None and gb > max_cube_gb:
+            raise ValueError(
+                f"the cube would need {gb:.2f} GB ({nv} velocity bins of {dv} km/s from {vmin:.1f} km/s) "
+                f"> max_cube_gb={max_cube_gb}. Use a larger dv, a v_range, cube=False, or raise max_cube_gb."
+            )
+        v_axis = (vmin + dv * np.arange(nv)).astype(np.float32)
+        I_full = np.empty(tshape + (nv,), dtype=np.float32, order=order)
+        I_view = np.transpose(I_full, tperm + (2,))
+        cube_v_inner = abs(I_view.strides[2]) <= abs(I_view.strides[1])
+    else:
+        vmin, v_axis, I_full, I_view, cube_v_inner = 0.0, None, None, dummy_cube, True
+    t_v = timer() - t_v
+
     t_k = timer()
-    K.synth_kernel(
-        Tp,
-        NEp,
-        P(nh_arr),
-        P(v),
-        P(alpha),
-        nh_arr is not None,
-        v is not None,
-        alpha is not None,
-        nh_scale,
-        WEIGHTS.index(response.weight),
-        ll,
-        dl,
-        ucm,
-        dist_next,
-        dirn,
-        bool(periodic),
-        vsign,
-        bool(inner_los),
-        bool(obs_rev),
-        bool(refine),
-        float(refine_dlogT),
-        int(n_sub_max),
-        lTlo,
-        lThi,
-        *rargs,
-        a_th,
-        beta,
-        do_cube,
-        float(vmin),
-        float(dv),
-        float(k_sigma),
-        profile == "bin",
-        float(eps_cut_rel),
-        bool(cube_v_inner),
-        bool(metrics),
-        use_band,
-        z1,
-        z2,
-        float(quantiles[0]),
-        float(quantiles[1]),
-        I_view,
-        M0v,
-        M1v,
-        M2v,
-        zpv,
-        zev,
-        plv,
-        phv,
-        fbv,
-        tav,
-        numba.get_num_threads(),
-    )
+    run(do_cube, False, I_view, cube_v_inner, vmin, bool(metrics), dummy_map, dummy_map)
     t_k = timer() - t_k
 
     if do_cube and crop_rel:
@@ -351,12 +488,15 @@ def synthesize(
             i0 = int(np.argmax(keep))
             i1 = nv - int(np.argmax(keep[::-1]))
             I_full, v_axis = I_full[..., i0:i1], v_axis[i0:i1]
+            if crop_copy:
+                I_full = np.array(I_full, order=order)
     wl = None
     if do_cube and response.lambda0:
         wl = (response.lambda0 * (1.0 + v_axis.astype(np.float64) / C_KMS)).astype(np.float64)
     info = {
         "response": response.name,
         "kind": response.kind,
+        "lambda0": response.lambda0,
         "weight": response.weight,
         "units": f"[{response.units or 'R'}]{WEIGHT_UNITS[response.weight]} (M0)",
         "length_unit": length_unit,
@@ -367,6 +507,7 @@ def synthesize(
         "time_velocity_axis": t_v,
         "time_kernel": t_k,
         "time_total": timer() - t_all,
+        "n_nonfinite_columns": int(np.count_nonzero(np.isnan(M0))),
     }
     if showtime:
         print(f"thinsynthesis: v-axis {t_v:.3f} s, kernel {t_k:.3f} s, total {info['time_total']:.3f} s")
@@ -381,7 +522,7 @@ def synthesize(
         z_mean=ze,
         z_lo=pl,
         z_hi=ph,
-        frac_band=fb if use_band else None,
+        frac_band=fb_map if use_band else None,
         tau=ta,
         info=info,
     )

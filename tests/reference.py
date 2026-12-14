@@ -21,14 +21,33 @@ def ref_response(R, T, ne):
         return float(rT[0])
     ln = np.asarray(R._ln[0])
     y = math.log10(ne)
-    if (y < ln[0] or y > ln[-1]) and R.ne_outside == "zero":
+    outside = y < ln[0] - 1e-4 * (ln[1] - ln[0]) or y > ln[-1] + 1e-4 * (ln[-1] - ln[-2])
+    if outside and R.ne_outside == "zero":
         return 0.0
     return float(np.interp(min(max(y, ln[0]), ln[-1]), ln, rT))
 
 
-def ref_column(R, Tc, nec, nhc, vc, z, dl, *, periodic, refine, dlogT, nsub_max, xi=0.0, side=1, unit="Mm"):
-    """Return (M0, M1, M2, samples) for one column. samples: list of (A, mu, sigma, z, w)."""
+def ref_faces(z, dl=None):
+    """Faces (fa, fb) of every cell: centre +- dl/2 if dl is given, else midpoints."""
+    z = np.asarray(z, dtype=float)
+    dirn = 1 if z[-1] > z[0] else -1
+    if dl is not None:
+        return z - 0.5 * dirn * np.asarray(dl), z + 0.5 * dirn * np.asarray(dl)
+    mid = 0.5 * (z[1:] + z[:-1])
+    fc = np.concatenate(([2 * z[0] - mid[0]], mid, [2 * z[-1] - mid[-1]]))
+    return fc[:-1], fc[1:]
+
+
+def ref_column(
+    R, Tc, nec, nhc, vc, z, dl, *, periodic, refine, dlogT, nsub_max, xi=0.0, side=1, unit="Mm", faces=None
+):
+    """Return (M0, M1, M2, samples) for one column. samples: list of (A, mu, sigma, z, w).
+
+    Cells span (fa, fb) = faces if given, else centre +- dl/2. A whole cell uses its own
+    values; sub-cells interpolate from the centre towards the neighbour on their side."""
     n = len(Tc)
+    fa, fb = faces if faces is not None else ref_faces(z, dl)
+    width = np.abs(fb - fa)
     ucm = LENGTH_UNITS[unit]
     lo, hi = R.logT_band(1e-3)
     nsub = [1] * n
@@ -48,23 +67,23 @@ def ref_column(R, Tc, nec, nhc, vc, z, dl, *, periodic, refine, dlogT, nsub_max,
     for k in range(n):
         nk = nsub[k]
         for s in range(nk):
-            a = (s + 0.5) / nk - 0.5
-            off = a * dl[k]
+            pc = fa[k] + (fb[k] - fa[k]) * (s + 0.5) / nk
+            off = (pc - z[k]) * dirn
             kn, f = k, 0.0
             if nk > 1:
-                if a < 0 and (k > 0 or periodic):
+                if off < 0 and (k > 0 or periodic):
                     kn = k - 1 if k > 0 else n - 1
-                    d = abs(z[k] - z[kn]) if k > 0 else 0.5 * (dl[k] + dl[kn])
+                    d = abs(z[k] - z[kn]) if k > 0 else 0.5 * (width[k] + width[kn])
                     f = min(-off / d, 1.0)
-                elif a > 0 and (k < n - 1 or periodic):
+                elif off > 0 and (k < n - 1 or periodic):
                     kn = k + 1 if k < n - 1 else 0
-                    d = abs(z[kn] - z[k]) if k < n - 1 else 0.5 * (dl[k] + dl[kn])
+                    d = abs(z[kn] - z[k]) if k < n - 1 else 0.5 * (width[k] + width[kn])
                     f = min(off / d, 1.0)
             T, ne, nh = (math.exp((1 - f) * math.log(q[k]) + f * math.log(q[kn])) for q in (Tc, nec, nhc))
             v = -side * ((1 - f) * vc[k] + f * vc[kn])
-            w = dl[k] / nk
+            w = width[k] / nk
             A = ne * nh * ref_response(R, T, ne) * w * ucm
-            samples.append((A, v, math.sqrt(a_th * T + xi**2), z[k] + dirn * off, w))
+            samples.append((A, v, math.sqrt(a_th * T + xi**2), pc, w))
     S = np.array(samples)
     M0 = S[:, 0].sum()
     M1 = (S[:, 0] * S[:, 1]).sum() / M0

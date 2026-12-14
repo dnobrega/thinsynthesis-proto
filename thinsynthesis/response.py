@@ -117,6 +117,8 @@ class Response:
             raise ValueError("table must be 1D (n_T) or 2D (n_ne, n_T)")
         if not np.all(np.isfinite(tab)):
             raise ValueError("table contains NaN or inf")
+        if np.any(tab < 0):
+            raise ValueError("table has negative values; a response must be >= 0")
         object.__setattr__(self, "_lt", lt)
         object.__setattr__(self, "_ln", ln)
         object.__setattr__(self, "_tab", np.ascontiguousarray(tab, dtype=np.float64))
@@ -133,13 +135,15 @@ class Response:
         return cls(logT=logT, table=table, logne=logne, kind="band", **kw)
 
     @classmethod
-    def from_chianti_sav(cls, path, *, m_u, abund_dex=None, lambda0=None, name="", **kw):
+    def from_chianti_sav(cls, path, *, m_u, abund_dex, lambda0=None, name="", **kw):
         """Read a table made with CHIANTI ``ch_synthetic, /goft`` and saved from IDL as
         ``save, density, temperature, table`` with ``table = fltarr(n_ne, n_T)``.
 
         CHIANTI's G(T) with /goft does NOT include the elemental abundance nor n_H/n_e,
-        so with ``abund_dex`` the table is multiplied by 10^(abund_dex - 12) and the
-        weight is n_e n_H (default). Needs scipy.
+        so ``abund_dex`` (log10 abundance on the H = 12 scale, e.g. 8.69 for O) is
+        required: the table is multiplied by 10^(abund_dex - 12) and the weight is n_e n_H.
+        Pass ``abund_dex=None`` only if the saved table already includes the abundance.
+        Needs scipy.
         """
         from scipy.io import readsav
 
@@ -157,6 +161,34 @@ class Response:
             order="T_ne",
             units=kw.pop("units", "erg cm3 s-1 sr-1"),
             name=name or str(path),
+            **kw,
+        )
+
+    @classmethod
+    def from_bifrost_proto(cls, name, **kw):
+        """Instrument response shipped with bifrost-proto (``InstrumentResponseTable``),
+        e.g. "aia171", "aia193", "xrt_almed". The weight is taken from the table metadata
+        ("G such that local synthetic signal = ne * nH * G" -> weight "ne_nh"); R = 0
+        outside both table axes, as in bifrost-proto. Needs bifrost-proto.
+        """
+        from bifrost_proto.responses import InstrumentResponseTable
+
+        t = InstrumentResponseTable(name)
+        meta = getattr(t, "metadata", None) or {}
+        definition = str(meta.get("response_definition", "ne * nH * G")).replace(" ", "")
+        weights = {"ne*nH*G": "ne_nh", "ne*ne*G": "ne2", "ne^2*G": "ne2", "ne**2*G": "ne2"}
+        weight = next((w for key, w in weights.items() if definition.endswith(key)), None)
+        if weight is None:
+            raise ValueError(f"unrecognised response_definition in {name}: {definition!r}")
+        kw.setdefault("T_outside", "zero")
+        kw.setdefault("ne_outside", "zero")
+        return cls.band(
+            t.logt,
+            t.table,
+            t.logne,
+            weight=weight,
+            units=meta.get("response_units", ""),
+            name=kw.pop("name", name),
             **kw,
         )
 

@@ -21,43 +21,56 @@ INV_LN10 = 1.0 / LN10
 SQRT2PI = math.sqrt(2.0 * math.pi)
 INV_SQRT2 = 1.0 / math.sqrt(2.0)
 EDGE_TOL = 1e-4  # fraction of a table cell accepted beyond the axis ends (rounding)
+BIN_SAMPLED_MAX = 0.25  # profile='bin': dv/sigma up to which sampling + correction is used
 
 W_NE_NH, W_NE2, W_NE, W_NH, W_NONE = 0, 1, 2, 3, 4
+
+
+@njit(fastmath=FM, cache=True)
+def _safe_log(x):
+    """log(x) with x <= 0 mapped to log(TINY); NaN stays NaN (flags the column)."""
+    if math.isnan(x):
+        return math.nan
+    return math.log(max(x, TINY))
 
 
 # ----------------------------------------------------------------------------- table
 @njit(fastmath=FM, cache=True)
 def _locate(x, axis, uniform, x0, inv_d, mode):
-    """Index i and weight w with axis[i] <= x <= axis[i+1]. ok=False -> outside ('zero')."""
+    """Index i and weight w with axis[i] <= x <= axis[i+1]. ok=False -> outside ('zero').
+
+    Bounds and weights always use the real nodes. For uniform axes the index is first
+    guessed in O(1) and then corrected, so float32 axes whose steps drift by a few ULP
+    (IDL/CHIANTI tables) never lose the last node."""
     n = axis.size
     if n == 1:
         return 0, 0.0, True
-    if uniform:
-        f = (x - x0) * inv_d
-        # the negated range test is also True for NaN, which is never clamped
-        if not (-EDGE_TOL <= f <= n - 1 + EDGE_TOL) and (mode == 0 or math.isnan(f)):
-            return 0, 0.0, False
-        f = min(max(f, 0.0), n - 1.0)
-        i = min(int(f), n - 2)
-        return i, f - i, True
-    # non-uniform: binary search
+    if math.isnan(x):
+        return 0, 0.0, False
     lo_tol = axis[0] - EDGE_TOL * (axis[1] - axis[0])
     hi_tol = axis[n - 1] + EDGE_TOL * (axis[n - 1] - axis[n - 2])
-    if not (lo_tol <= x <= hi_tol) and (mode == 0 or math.isnan(x)):
+    if mode == 0 and not (lo_tol <= x <= hi_tol):
         return 0, 0.0, False
     if x <= axis[0]:
         return 0, 0.0, True
     if x >= axis[n - 1]:
         return n - 2, 1.0, True
-    lo = 0
-    hi = n - 1
-    while hi - lo > 1:
-        mid = (lo + hi) >> 1
-        if axis[mid] <= x:
-            lo = mid
-        else:
-            hi = mid
-    return lo, (x - axis[lo]) / (axis[lo + 1] - axis[lo]), True
+    if uniform:
+        i = min(max(int((x - x0) * inv_d), 0), n - 2)
+        while i > 0 and x < axis[i]:
+            i -= 1
+        while i < n - 2 and x > axis[i + 1]:
+            i += 1
+    else:
+        i = 0
+        hi = n - 1
+        while hi - i > 1:
+            mid = (i + hi) >> 1
+            if axis[mid] <= x:
+                i = mid
+            else:
+                hi = mid
+    return i, (x - axis[i]) / (axis[i + 1] - axis[i]), True
 
 
 @njit(fastmath=FM, cache=True)
@@ -85,38 +98,6 @@ def eval_response(lT, lne, tab, at, ut, t0, it, an, un, n0, inn, mT, mN, out):
         out[p] = _response(lT[p], lne[p], tab, at, ut, t0, it, an, un, n0, inn, mT, mN)
 
 
-# ----------------------------------------------------------------------------- velocity range
-@njit(parallel=True, fastmath=FM, cache=True, nogil=True)
-def velocity_range(T, V, vsign, lTlo, lThi, a_th, beta, K, periodic, out_min, out_max):
-    """Per-row Doppler extent of cells whose T (or a neighbour's) lies in the response band."""
-    n1, n2, nlos = T.shape
-    Thi = 10.0**lThi
-    for i in prange(n1):
-        vmn = np.inf
-        vmx = -np.inf
-        for j in range(n2):
-            for k in range(nlos):
-                km = k - 1 if k > 0 else (nlos - 1 if periodic else k)
-                kp = k + 1 if k < nlos - 1 else (0 if periodic else k)
-                Ta = T[i, j, km]
-                Tb = T[i, j, k]
-                Tc = T[i, j, kp]
-                tmax = max(Ta, max(Tb, Tc))
-                tmin = min(Ta, min(Tb, Tc))
-                if not (tmax > 0.0):
-                    continue
-                if math.log10(max(tmin, TINY)) > lThi or math.log10(tmax) < lTlo:
-                    continue
-                s = K * math.sqrt(a_th * min(tmax, Thi) + beta)
-                va = vsign * V[i, j, km]
-                vb = vsign * V[i, j, k]
-                vc = vsign * V[i, j, kp]
-                vmn = min(vmn, min(va, min(vb, vc)) - s)
-                vmx = max(vmx, max(va, max(vb, vc)) + s)
-        out_min[i] = vmn
-        out_max[i] = vmx
-
-
 # ----------------------------------------------------------------------------- main kernel
 @njit(fastmath=FM, cache=True)
 def _gather(src, i, j0, nb, buf, inner_los):
@@ -139,13 +120,15 @@ def synth_kernel(
     NH,
     V,
     AL,  # (n1, n2, nlos) views; NH/V/AL may be dummies
+    has_ne,
     has_nh,
     has_v,
     has_al,
     nh_scale,
     wmode,
     ll,
-    dl_u,
+    face_a,
+    face_b,
     ucm,
     dist_next,
     dirn,
@@ -172,6 +155,7 @@ def synth_kernel(
     a_th,
     beta,
     do_cube,
+    do_vr,
     v0,
     dv,
     K,
@@ -194,6 +178,8 @@ def synth_kernel(
     phi,
     frc,
     tau_o,
+    vlo_o,
+    vhi_o,
     nthreads,
 ):
     n1, n2, nlos = T.shape
@@ -208,14 +194,12 @@ def synth_kernel(
     nchunk = min(nunits, 4 * nthreads)
     for c in prange(nchunk):
         bT = np.empty((JB, nlos), dtype=T.dtype)
-        bne = np.empty((JB, nlos), dtype=NE.dtype)
+        bne = np.empty((JB, nlos) if has_ne else (1, 1), dtype=NE.dtype)
         bnh = np.empty((JB, nlos) if has_nh else (1, 1), dtype=NH.dtype)
         bv = np.empty((JB, nlos) if has_v else (1, 1), dtype=V.dtype)
         bal = np.empty((JB, nlos) if has_al else (1, 1), dtype=AL.dtype)
         lnT = np.empty(nlos)
         lne = np.empty(nlos)
-        lnh = np.empty(nlos)
-        lal = np.empty(nlos)
         nsub = np.ones(nlos, dtype=np.int64)
         sA = np.empty(nsmax)
         smu = np.empty(nsmax)
@@ -224,6 +208,8 @@ def synth_kernel(
         sw = np.empty(nsmax)
         sdt = np.empty(nsmax)
         spec = np.empty(nv if do_cube else 1)
+        spec_x = np.empty(nv if (do_cube and bin_profile) else 1)  # exact (erf) part
+        pad = np.zeros(nv + 4 if (do_cube and bin_profile) else 1)
         blk = np.empty((JB, nv) if do_cube else (1, 1), dtype=np.float32)
 
         for u in range(c, nunits, nchunk):
@@ -231,7 +217,8 @@ def synth_kernel(
             j0 = (u % nt) * JB
             nb = min(JB, n2 - j0)
             _gather(T, i, j0, nb, bT, inner_los)
-            _gather(NE, i, j0, nb, bne, inner_los)
+            if has_ne:
+                _gather(NE, i, j0, nb, bne, inner_los)
             if has_nh:
                 _gather(NH, i, j0, nb, bnh, inner_los)
             if has_v:
@@ -242,10 +229,8 @@ def synth_kernel(
             for jj in range(nb):
                 j = j0 + jj
                 for k in range(nlos):
-                    lnT[k] = math.log(max(bT[jj, k], TINY))
-                    lne[k] = math.log(max(bne[jj, k], TINY))
-                    lnh[k] = math.log(max(bnh[jj, k] * nh_scale, TINY)) if has_nh else 0.0
-                    lal[k] = math.log(max(bal[jj, k], TINY)) if has_al else 0.0
+                    lnT[k] = _safe_log(bT[jj, k])
+                    lne[k] = _safe_log(bne[jj, k]) if has_ne else 0.0
 
                 # ---- adaptive refinement: resolve jumps in log T larger than dlogT_ref
                 for k in range(nlos):
@@ -262,7 +247,11 @@ def synth_kernel(
                             nsub[k] = max(nsub[k], m)
                             nsub[kn] = max(nsub[kn], m)
 
-                # ---- samples (cell-centred; sub-cells interpolate towards the neighbour)
+                bad = False
+                # ---- samples. Cell k spans the faces [fa[k], fb[k]] (coordinate values) and is
+                # split into nsub[k] equal sub-cells. A whole cell uses its own values; a
+                # sub-cell interpolates (log-linear T, n_e, n_H, alpha; linear v) from the
+                # cell centre towards the neighbour on its side, at the sub-cell midpoint.
                 ns = 0
                 for k in range(nlos):
                     nk = nsub[k]
@@ -278,43 +267,94 @@ def synth_kernel(
                         has_p = True
                     dist_m = dist_next[km] if has_m else 1.0
                     dist_p = dist_next[k] if has_p else 1.0
+                    span = face_b[k] - face_a[k]
                     for s in range(nk):
-                        a = (s + 0.5) / nk - 0.5
-                        off = a * dl_u[k]
-                        f = 0.0
-                        kn = k
-                        if nk > 1:
-                            if a < 0.0 and has_m:
+                        e0 = face_a[k] + span * s / nk
+                        e1 = face_a[k] + span * (s + 1) / nk
+                        pc = 0.5 * (e0 + e1)
+                        wu = abs(e1 - e0)
+                        w = wu * ucm
+                        if nk == 1:
+                            xT = lnT[k]
+                            xne = lne[k]
+                            ne_s = bne[jj, k] if has_ne else 1.0
+                            if wmode == W_NE_NH:
+                                W = ne_s * bnh[jj, k] * nh_scale
+                            elif wmode == W_NE2:
+                                W = ne_s * ne_s
+                            elif wmode == W_NE:
+                                W = ne_s
+                            elif wmode == W_NH:
+                                W = bnh[jj, k] * nh_scale
+                            else:
+                                W = 1.0
+                            mu = vsign * bv[jj, k] if has_v else 0.0
+                            dt = bal[jj, k] * w if has_al else 0.0
+                        else:
+                            off = (pc - ll[k]) * dirn  # > 0 towards k+1
+                            f = 0.0
+                            kn = k
+                            if off < 0.0 and has_m:
                                 f = min(-off / dist_m, 1.0)
                                 kn = km
-                            elif a > 0.0 and has_p:
+                            elif off > 0.0 and has_p:
                                 f = min(off / dist_p, 1.0)
                                 kn = kp
-                        g = 1.0 - f
-                        xT = g * lnT[k] + f * lnT[kn]
-                        xne = g * lne[k] + f * lne[kn]
-                        wu = dl_u[k] / nk
-                        w = wu * ucm
+                            g = 1.0 - f
+                            xT = g * lnT[k] + f * lnT[kn]
+                            xne = g * lne[k] + f * lne[kn]
+                            if wmode == W_NE_NH or wmode == W_NH:
+                                xnh = g * _safe_log(bnh[jj, k] * nh_scale) + f * _safe_log(
+                                    bnh[jj, kn] * nh_scale
+                                )
+                                W = math.exp(xne + xnh) if wmode == W_NE_NH else math.exp(xnh)
+                            elif wmode == W_NE2:
+                                W = math.exp(2.0 * xne)
+                            elif wmode == W_NE:
+                                W = math.exp(xne)
+                            else:
+                                W = 1.0
+                            mu = vsign * (g * bv[jj, k] + f * bv[jj, kn]) if has_v else 0.0
+                            if has_al:
+                                dt = math.exp(g * _safe_log(bal[jj, k]) + f * _safe_log(bal[jj, kn])) * w
+                            else:
+                                dt = 0.0
                         R = _response(
                             xT * INV_LN10, xne * INV_LN10, tab, at, ut, t0, it, an, un, n0, inn, mT, mN
                         )
-                        if wmode == W_NE_NH:
-                            W = math.exp(xne + g * lnh[k] + f * lnh[kn])
-                        elif wmode == W_NE2:
-                            W = math.exp(2.0 * xne)
-                        elif wmode == W_NE:
-                            W = math.exp(xne)
-                        elif wmode == W_NH:
-                            W = math.exp(g * lnh[k] + f * lnh[kn])
-                        else:
-                            W = 1.0
+                        if not (math.isfinite(xT) and math.isfinite(xne) and math.isfinite(W)):
+                            bad = True
+                        if not (math.isfinite(mu) and math.isfinite(dt)):
+                            bad = True
                         sA[ns] = W * R * w
-                        smu[ns] = vsign * (g * bv[jj, k] + f * bv[jj, kn]) if has_v else 0.0
+                        smu[ns] = mu
                         ssg[ns] = math.sqrt(a_th * math.exp(xT) + beta)
-                        sz[ns] = ll[k] + dirn * off
+                        sz[ns] = pc
                         sw[ns] = wu
-                        sdt[ns] = math.exp(g * lal[k] + f * lal[kn]) * w if has_al else 0.0
+                        sdt[ns] = dt
                         ns += 1
+
+                # ---- non-finite input in the column (NaN/inf in T, n_e, n_H, v or alpha):
+                # every output of the column is NaN, nothing is silently dropped
+                if bad:
+                    M0o[i, j] = np.nan
+                    M1o[i, j] = np.nan
+                    M2o[i, j] = np.nan
+                    if has_al:
+                        tau_o[i, j] = np.nan
+                    if do_vr:
+                        vlo_o[i, j] = np.inf
+                        vhi_o[i, j] = -np.inf
+                    if do_cube:
+                        for iv in range(nv):
+                            blk[jj, iv] = np.nan
+                    if do_metrics:
+                        zpk[i, j] = np.nan
+                        zew[i, j] = np.nan
+                        plo[i, j] = np.nan
+                        phi[i, j] = np.nan
+                        frc[i, j] = np.nan
+                    continue
 
                 # ---- grey continuum absorption towards the observer (exact per sample)
                 if has_al:
@@ -352,10 +392,27 @@ def synth_kernel(
                     M1o[i, j] = np.nan
                     M2o[i, j] = np.nan
 
+                # ---- velocity extent of the contributions the cube will receive
+                if do_vr:
+                    cut = cut_rel * Amax
+                    vlo = np.inf
+                    vhi = -np.inf
+                    for s in range(ns):
+                        A = sA[s]
+                        if not (A > cut) or not (A > 0.0):
+                            continue
+                        vlo = min(vlo, smu[s] - K * ssg[s])
+                        vhi = max(vhi, smu[s] + K * ssg[s])
+                    vlo_o[i, j] = vlo
+                    vhi_o[i, j] = vhi
+
                 # ---- spectrum
                 if do_cube:
                     for iv in range(nv):
                         spec[iv] = 0.0
+                    if bin_profile:
+                        for iv in range(nv):
+                            spec_x[iv] = 0.0
                     cut = cut_rel * Amax
                     for s in range(ns):
                         A = sA[s]
@@ -363,7 +420,8 @@ def synth_kernel(
                             continue
                         mu = smu[s]
                         sg = ssg[s]
-                        if bin_profile:
+                        if bin_profile and dv > BIN_SAMPLED_MAX * sg:
+                            # narrow profile (< 4 bins per sigma): exact bin integrals with erf
                             ib0 = max(0, math.floor((mu - K * sg - v0) / dv + 0.5))
                             ib1 = min(nv, math.ceil((mu + K * sg - v0) / dv + 0.5))
                             if ib0 >= ib1:
@@ -373,30 +431,49 @@ def synth_kernel(
                             ep = math.erf((v0 + (ib0 - 0.5) * dv - mu) * inv)
                             for iv in range(ib0, ib1):
                                 en = math.erf((v0 + (iv + 0.5) * dv - mu) * inv)
-                                spec[iv] += Ab * (en - ep)
+                                spec_x[iv] += Ab * (en - ep)
                                 ep = en
-                        else:
-                            iv0 = max(0, math.floor((mu - K * sg - v0) / dv))
-                            iv1 = min(nv, math.ceil((mu + K * sg - v0) / dv))
-                            if iv0 >= iv1:
-                                continue
-                            amp = A / (sg * SQRT2PI)
-                            x0 = (v0 + iv0 * dv - mu) / sg
-                            d = dv / sg
-                            if d > 1.0:
-                                for iv in range(iv0, iv1):
-                                    x = x0 + (iv - iv0) * d
-                                    spec[iv] += amp * math.exp(-0.5 * x * x)
-                            else:
-                                gg = math.exp(-0.5 * x0 * x0)
-                                rr = math.exp(-(x0 * d + 0.5 * d * d))
-                                cc = math.exp(-d * d)
-                                for iv in range(iv0, iv1):
-                                    spec[iv] += amp * gg
-                                    gg *= rr
-                                    rr *= cc
-                    for iv in range(nv):
-                        blk[jj, iv] = spec[iv]
+                            continue
+                        iv0 = max(0, math.floor((mu - K * sg - v0) / dv))
+                        iv1 = min(nv, math.ceil((mu + K * sg - v0) / dv))
+                        if iv0 >= iv1:
+                            continue
+                        amp = A / (sg * SQRT2PI)
+                        x0 = (v0 + iv0 * dv - mu) / sg
+                        d = dv / sg
+                        if d > 1.0:
+                            for iv in range(iv0, iv1):
+                                x = x0 + (iv - iv0) * d
+                                spec[iv] += amp * math.exp(-0.5 * x * x)
+                            continue
+                        # Gaussian recurrence at the bin centres: 3 exp per contribution
+                        gg = math.exp(-0.5 * x0 * x0)
+                        rr = math.exp(-(x0 * d + 0.5 * d * d))
+                        cc = math.exp(-d * d)
+                        for iv in range(iv0, iv1):
+                            spec[iv] += amp * gg
+                            gg *= rr
+                            rr *= cc
+                    if bin_profile:
+                        # Bin averages of the sampled (resolved, dv <= sigma/4) part. Averaging
+                        # is linear, so the Euler-Maclaurin correction in central differences
+                        # is applied once per column: f + d2 f / 24 - 17 d4 f / 5760
+                        # (<= 1.3e-6 of the peak at dv = sigma/4; the total sum is unchanged).
+                        for iv in range(nv):
+                            pad[iv + 2] = spec[iv]
+                        for iv in range(nv):
+                            d2 = pad[iv + 1] - 2.0 * pad[iv + 2] + pad[iv + 3]
+                            d4 = (
+                                pad[iv]
+                                - 4.0 * pad[iv + 1]
+                                + 6.0 * pad[iv + 2]
+                                - 4.0 * pad[iv + 3]
+                                + pad[iv + 4]
+                            )
+                            blk[jj, iv] = pad[iv + 2] + d2 / 24.0 - 17.0 * d4 / 5760.0 + spec_x[iv]
+                    else:
+                        for iv in range(nv):
+                            blk[jj, iv] = spec[iv]
 
                 # ---- contribution metrics (positions in the user's length unit)
                 if do_metrics:
