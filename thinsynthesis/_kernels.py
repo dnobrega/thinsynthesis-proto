@@ -43,22 +43,55 @@ def _loglin(xk, xn, f):
     return math.exp((1.0 - f) * _safe_log(xk) + f * _safe_log(xn))
 
 
+# Inside an absorbing sample of optical thickness d, the attenuated emission falls as
+# exp(-d u), with u in [0, 1] the distance from the face nearest to the observer in units
+# of the sample width. These give its cumulative fraction, the inverse and the mean of u,
+# with the uniform limit (d -> 0) and no overflow for large d.
 @njit(fastmath=FM, cache=True)
-def _cons_profile(col, k, fsub, knsub, nk, out):
-    """Conservative sub-cell profile of a non-negative cell quantity (absorber or density):
-    linear from the cell value towards the neighbour on each side (f <= 1), rescaled so
-    that the mean over the nk equal sub-cells is exactly col[k]. Every value lies between
-    col[k] and the neighbour (times the rescaling), so a zero neighbour gives no spike and
-    a zero cell gives zeros."""
-    xk = col[k]
-    acc = 0.0
+def _att_cdf(d, u):
+    """Fraction of the sample contribution within u of the observer-side face."""
+    if d < 1e-9:
+        return u
+    return math.expm1(-d * u) / math.expm1(-d)
+
+
+@njit(fastmath=FM, cache=True)
+def _att_inv(d, F):
+    """u such that _att_cdf(d, u) = F."""
+    if d < 1e-9:
+        return F
+    return -math.log1p(F * math.expm1(-d)) / d
+
+
+@njit(fastmath=FM, cache=True)
+def _att_mean(d):
+    """Mean of u, 1/d - 1/(e^d - 1): 1/2 for d -> 0, 1/d for large d."""
+    if d < 1e-4:
+        return 0.5 - d / 12.0
+    if d > 50.0:
+        return 1.0 / d
+    return 1.0 / d - 1.0 / math.expm1(d)
+
+
+@njit(fastmath=FM, cache=True)
+def _cons_profile(xm, xk, xp, has_m, has_p, dist_m, dist_p, h, osub, nk, out):
+    """Conservative sub-cell profile of a non-negative cell quantity (absorber or density).
+
+    Linear about the geometric centre of the cell, x_k + s * o, with o the offset of each
+    sub-cell midpoint towards cell k+1 (the offsets of equal sub-cells add up to zero, so
+    the cell mean is exactly x_k). The slope is the smaller one-sided slope between cell
+    centres when both have the same sign (minmod) and 0 at an extremum or an end of the
+    line of sight, and it is limited so that the values at the faces (h = half width) stay
+    between the neighbouring cell values: positive, monotone, never above the neighbours."""
+    sl = 0.0
+    if has_m and has_p:
+        dm = xk - xm
+        dp = xp - xk
+        if dm * dp > 0.0:
+            a = min(abs(dm) / dist_m, abs(dp) / dist_p, abs(dm) / h, abs(dp) / h)
+            sl = a if dp > 0.0 else -a
     for s in range(nk):
-        f = fsub[s]
-        out[s] = (1.0 - f) * xk + f * col[knsub[s]]
-        acc += out[s]
-    c = xk * nk / acc if (xk > 0.0 and acc > 0.0) else 0.0
-    for s in range(nk):
-        out[s] *= c
+        out[s] = xk + sl * osub[s]
 
 
 # ----------------------------------------------------------------------------- table
@@ -231,6 +264,7 @@ def synth_kernel(
         bab = np.empty((nab, JB, nlos) if nab > 0 else (1, 1, 1))
         fsub = np.empty(nsub_max)
         knsub = np.empty(nsub_max, dtype=np.int64)
+        osub = np.empty(nsub_max)
         prof = np.empty((nab + 2 if do_refine else 1, nsub_max if do_refine else 1))  # absorbers, n_e, n_H
         lnT = np.empty(nlos)
         lne = np.empty(nlos)
@@ -305,10 +339,10 @@ def synth_kernel(
                 # split into nsub[k] equal sub-cells. A whole cell uses its own values. A
                 # sub-cell takes the shape of a log-linear profile (linear for v) from the cell
                 # centre towards the neighbour on its side, at the sub-cell midpoint. Absorbers
-                # (and n_e, n_H if cons_dens) instead take a LINEAR profile rescaled per cell
-                # so that the sub-cells hold exactly the cell content n_k * dl_k: positive,
-                # bounded (no spike next to a zero cell) and conservative, so tau never
-                # depends on the refinement.
+                # (and n_e, n_H if cons_dens) instead take a slope-limited linear profile about
+                # the geometric centre of the cell (_cons_profile): the sub-cells hold exactly
+                # the cell content n_k * dl_k, values stay between the neighbouring cells, so
+                # tau never depends on the refinement.
                 ns = 0
                 for k in range(nlos):
                     nk = nsub[k]
@@ -326,8 +360,12 @@ def synth_kernel(
                     dist_p = dist_next[k] if has_p else 1.0
                     span = face_b[k] - face_a[k]
                     if nk > 1:
+                        hw = 0.5 * abs(span)
+                        kmc = km if has_m else k  # in-range indices (unused without a neighbour)
+                        kpc = kp if has_p else k
                         for s in range(nk):
                             off = (face_a[k] + span * (s + 0.5) / nk - ll[k]) * dirn  # > 0 towards k+1
+                            osub[s] = span * ((s + 0.5) / nk - 0.5) * dirn  # from the geometric centre
                             fsub[s] = 0.0
                             knsub[s] = k
                             if off < 0.0 and has_m:
@@ -337,12 +375,21 @@ def synth_kernel(
                                 fsub[s] = min(off / dist_p, 1.0)
                                 knsub[s] = kp
                         for a in range(nab):
-                            _cons_profile(bab[a, jj], k, fsub, knsub, nk, prof[a])
+                            _cons_profile(
+                                bab[a, jj, kmc], bab[a, jj, k], bab[a, jj, kpc], has_m, has_p,
+                                dist_m, dist_p, hw, osub, nk, prof[a],
+                            )  # fmt: skip
                         if cons_dens:
                             if has_ne:
-                                _cons_profile(bne[jj], k, fsub, knsub, nk, prof[nab])
+                                _cons_profile(
+                                    bne[jj, kmc], bne[jj, k], bne[jj, kpc], has_m, has_p,
+                                    dist_m, dist_p, hw, osub, nk, prof[nab],
+                                )  # fmt: skip
                             if has_nh:
-                                _cons_profile(bnh[jj], k, fsub, knsub, nk, prof[nab + 1])
+                                _cons_profile(
+                                    bnh[jj, kmc], bnh[jj, k], bnh[jj, kpc], has_m, has_p,
+                                    dist_m, dist_p, hw, osub, nk, prof[nab + 1],
+                                )  # fmt: skip
                     for s in range(nk):
                         e0 = face_a[k] + span * s / nk
                         e1 = face_a[k] + span * (s + 1) / nk
@@ -578,6 +625,12 @@ def synth_kernel(
                         phi[i, j] = np.nan
                         frc[i, j] = np.nan
                         continue
+                    # Each sample spans [lo, hi] = z +- w/2. Its contribution is spread
+                    # uniformly, or as exp(-dtau u) from the observer-side face when the
+                    # sample itself absorbs, for the centroid, the band fraction and the
+                    # quantiles. z_peak is the centre of the sample with the largest mean
+                    # contribution per unit length.
+                    obs_hi = obs_rev == (dirn > 0)  # observer at the high-coordinate end
                     zw = 0.0
                     fb = 0.0
                     emax = -1.0
@@ -586,20 +639,28 @@ def synth_kernel(
                         A = sA[s]
                         if not (A > 0.0):
                             continue
-                        zw += A * sz[s]
-                        e = A / sw[s]  # contribution per unit length
+                        d = sdt[s]
+                        lo = sz[s] - 0.5 * sw[s]
+                        hi = sz[s] + 0.5 * sw[s]
+                        mu_u = _att_mean(d)
+                        zw += A * ((hi - mu_u * sw[s]) if obs_hi else (lo + mu_u * sw[s]))
+                        e = A / sw[s]  # mean contribution per unit length
                         if e > emax:
                             emax = e
                             zp = sz[s]
                         if use_band:
-                            lo = max(sz[s] - 0.5 * sw[s], z1)
-                            hi = min(sz[s] + 0.5 * sw[s], z2)
-                            if hi > lo:
-                                fb += A * (hi - lo) / sw[s]
+                            a = max(lo, z1)
+                            b = min(hi, z2)
+                            if b > a:
+                                if obs_hi:
+                                    fr = _att_cdf(d, (hi - a) / sw[s]) - _att_cdf(d, (hi - b) / sw[s])
+                                else:
+                                    fr = _att_cdf(d, (b - lo) / sw[s]) - _att_cdf(d, (a - lo) / sw[s])
+                                fb += A * fr
                     zpk[i, j] = zp
                     zew[i, j] = zw / S0
                     frc[i, j] = fb / S0 if use_band else np.nan
-                    # cumulative contribution in increasing position, interpolated inside the cell
+                    # cumulative contribution in increasing position, inverted inside the sample
                     tlo = q_lo * S0
                     thi = q_hi * S0
                     cum = 0.0
@@ -612,15 +673,31 @@ def synth_kernel(
                         A = sA[s]
                         if not (A > 0.0):
                             continue
-                        edge = sz[s] - 0.5 * sw[s]
+                        d = sdt[s]
+                        lo = sz[s] - 0.5 * sw[s]
+                        hi = sz[s] + 0.5 * sw[s]
                         prev = cum
                         cum += A
-                        if (not got_lo) and cum >= tlo:
-                            zlo = edge + (tlo - prev) / A * sw[s]
-                            got_lo = True
-                        if (not got_hi) and cum >= thi:
-                            zhi = edge + (thi - prev) / A * sw[s]
-                            got_hi = True
+                        for h in range(2):
+                            if h == 0:
+                                if got_lo or cum < tlo:
+                                    continue
+                                t = min(max((tlo - prev) / A, 0.0), 1.0)
+                            else:
+                                if got_hi or cum < thi:
+                                    continue
+                                t = min(max((thi - prev) / A, 0.0), 1.0)
+                            # t = fraction of this sample below the quantile, from lo upwards
+                            if obs_hi:
+                                zq = hi - _att_inv(d, 1.0 - t) * sw[s]
+                            else:
+                                zq = lo + _att_inv(d, t) * sw[s]
+                            if h == 0:
+                                zlo = zq
+                                got_lo = True
+                            else:
+                                zhi = zq
+                                got_hi = True
                         if got_lo and got_hi:
                             break
                     plo[i, j] = zlo

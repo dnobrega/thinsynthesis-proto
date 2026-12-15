@@ -63,8 +63,8 @@ def ref_column(
     Cells span (fa, fb) = faces if given, else centre +- dl/2. A whole cell uses its own
     values; sub-cells interpolate from the centre towards the neighbour on their side.
     absorbers: list of (n_column, sigma); alpha = sum sigma n. In a refined cell each
-    absorber (and n_e, n_H if conserve_density) takes a linear profile rescaled so that the mean over the
-    sub-cells is the cell value. Contributions are attenuated towards the observer."""
+    absorber (and n_e, n_H if conserve_density) takes a slope-limited linear profile whose
+    mean over the sub-cells is the cell value. Contributions are attenuated towards the observer."""
     n = len(Tc)
     fa, fb = faces if faces is not None else ref_faces(z, dl)
     width = np.abs(fb - fa)
@@ -86,6 +86,7 @@ def ref_column(
     dirn = 1 if z[-1] > z[0] else -1
     samples = []
     dtaus = []
+    geo_k = {}
     for k in range(n):
         nk = nsub[k]
         geo = []
@@ -103,6 +104,7 @@ def ref_column(
                     d = abs(z[kn] - z[k]) if k < n - 1 else wrap
                     f = min(off / d, 1.0)
             geo.append((pc, kn, f))
+        geo_k[k] = geo
 
         def shape(q, k=k, geo=geo):
             return [
@@ -112,10 +114,21 @@ def ref_column(
                 for _, kn, f in geo
             ]
 
-        def conserved(q, k=k, nk=nk, geo=geo):  # linear profile, rescaled to the cell value
-            prof = [(1 - f) * q[k] + f * q[kn] for _, kn, f in geo]
-            tot = sum(prof)
-            return [x * q[k] * nk / tot if (tot > 0 and q[k] > 0) else 0.0 for x in prof]
+        def conserved(q, k=k, nk=nk):
+            """Slope-limited linear profile about the geometric centre (minmod of the
+            one-sided slopes, face values within the neighbouring cells)."""
+            has_m, has_p = k > 0 or periodic, k < n - 1 or periodic
+            xg = 0.5 * (fa[k] + fb[k])
+            h = 0.5 * abs(fb[k] - fa[k])
+            sl = 0.0
+            if has_m and has_p:
+                km, kp = (k - 1) % n, (k + 1) % n
+                d_m = abs(z[k] - z[km]) if k > 0 else wrap
+                d_p = abs(z[kp] - z[k]) if k < n - 1 else wrap
+                dm, dp = q[k] - q[km], q[kp] - q[k]
+                if dm * dp > 0:
+                    sl = math.copysign(min(abs(dm) / d_m, abs(dp) / d_p, abs(dm) / h, abs(dp) / h), dp)
+            return [q[k] + sl * (pc - xg) * dirn for pc, _, _ in geo_k[k]]
 
         Ts = shape(Tc)
         nes = conserved(nec) if conserve_density else shape(nec)

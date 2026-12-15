@@ -12,6 +12,7 @@ used to design an instrument.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -26,6 +27,8 @@ def _axis_info(axis, name):
     a = np.asarray(axis, dtype=np.float64).ravel()
     if a.size < 2:
         raise ValueError(f"{name} axis needs at least two points")
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} axis must be finite")
     d = np.diff(a)
     if not np.all(d > 0):
         raise ValueError(f"{name} axis must be strictly increasing")
@@ -87,8 +90,12 @@ class Response:
             raise ValueError(f"weight must be one of {WEIGHTS}")
         if self.T_outside not in OUTSIDE or self.ne_outside not in OUTSIDE:
             raise ValueError(f"T_outside / ne_outside must be one of {OUTSIDE}")
-        if self.kind == "line" and (self.m_u is None or not self.m_u > 0):
-            raise ValueError("kind='line' needs m_u > 0 (emitter mass in amu)")
+        if self.kind == "line" and (self.m_u is None or not (math.isfinite(self.m_u) and self.m_u > 0)):
+            raise ValueError("kind='line' needs a finite m_u > 0 (emitter mass in amu)")
+        if self.m_u is not None and not (math.isfinite(self.m_u) and self.m_u > 0):
+            raise ValueError("m_u must be finite and > 0")
+        if self.lambda0 is not None and not (math.isfinite(self.lambda0) and self.lambda0 > 0):
+            raise ValueError("lambda0 must be finite and > 0")
         lt = _axis_info(self.logT, "log T")
         tab = np.asarray(self.table, dtype=np.float64)
         if tab.ndim == 1:
@@ -198,11 +205,24 @@ class Response:
         return self._tab.shape[0] > 1
 
     def logT_band(self, frac=1e-3):
-        """log T range where max_ne |R| > frac * max|R| (used to skip/refine efficiently)."""
+        """log T interval where R (interpolated, max over n_e) can exceed frac * max|R|.
+
+        Used to decide where refinement matters. It covers the whole support of the
+        interpolated function: the segments next to the first and last nodes above the
+        threshold are included (R is linear there and crosses the threshold inside them),
+        so inserting a collinear node does not change it. With ``T_outside="clamp"`` a band
+        that reaches an end of the table extends to infinity on that side."""
         r = np.max(np.abs(self._tab), axis=0)
-        m = r > frac * r.max() if r.max() > 0 else np.ones_like(r, dtype=bool)
-        lt = self._lt[0][m]
-        return float(lt[0]), float(lt[-1])
+        lt = np.asarray(self._lt[0], dtype=np.float64)
+        idx = np.nonzero(r > frac * r.max())[0] if r.max() > 0 else np.arange(lt.size)
+        if idx.size == 0:
+            idx = np.arange(lt.size)
+        i0, i1 = int(idx[0]), int(idx[-1])
+        lo, hi = float(lt[max(i0 - 1, 0)]), float(lt[min(i1 + 1, lt.size - 1)])
+        if self.T_outside == "clamp":
+            lo = -np.inf if i0 == 0 else lo
+            hi = np.inf if i1 == lt.size - 1 else hi
+        return lo, hi
 
     def __call__(self, T, ne=None):
         """Evaluate R at (T, ne) with the same interpolation as the synthesis kernel."""

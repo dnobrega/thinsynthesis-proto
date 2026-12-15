@@ -57,7 +57,7 @@ sys.stdin.readline(); stop.set(); th.join(); print(peak[0])
 """
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import thinsynthesis as ts
+import thinsynthesis as ts  # noqa: E402  (after the sys.path insert)
 
 
 def tr_line():
@@ -81,10 +81,14 @@ def main():
     ap.add_argument("--no-refine", action="store_true", help="refine=False (isolates the read cost)")
     a = ap.parse_args()
 
-    L = lambda n: np.load(os.path.join(a.cache, n + ".npy"))
+    def L(n):
+        return np.load(os.path.join(a.cache, n + ".npy"))
+
     # copy from a memmap into the requested order: no large malloc'ed block is freed before
     # the run, so the RSS baseline is clean (the allocator cannot recycle it for the run)
-    M = lambda n: np.array(np.load(os.path.join(a.cache, n + ".npy"), mmap_mode="r"), order=a.order)
+    def M(n):
+        return np.array(np.load(os.path.join(a.cache, n + ".npy"), mmap_mode="r"), order=a.order)
+
     g = np.load(os.path.join(a.cache, "grid.npz"))
     T, ne, nh = M("tg"), M("ne"), M("nh")
     v = M("uz") if a.los == "z" else M("ux")
@@ -103,7 +107,10 @@ def main():
         sig = np.array([ts.sigma_bf_cm2(195.119, sp) for sp in ("HI", "HeI", "HeII")])
         if a.absorb == "pops":
             sig[:] = -1.0  # write the populations themselves
-        flat = lambda x: x.reshape(-1, order="A")
+
+        def flat(x):
+            return x.reshape(-1, order="A")
+
         _synthetic_absorbers(flat(T), flat(nh), sig, *(flat(b) for b in bufs + bufs[:1] * (3 - n_buf)))
         if a.absorb == "pops":
             extra["opacity"] = ts.Opacity.bf_h_he(195.119, n_HI=bufs[0], n_HeI=bufs[1], n_HeII=bufs[2])
@@ -119,21 +126,23 @@ def main():
             R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=1031.912, name="O VI-like")
         else:  # ARTIFICIAL: the O VI-like G(T) placed at the opacity wavelength, for timing only
             R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=195.119, name="synthetic timing case")
-        run = lambda T, ne, nh, v: ts.synthesize(
-            R,
-            T,
-            ne,
-            v,
-            nh=nh,
-            los=a.los,
-            coord=coord,
-            dl=dl,
-            cube=(a.case == "line"),
-            dv=1.0,
-            crop_rel=1e-6,
-            profile=a.profile,
-            **extra,
-        )
+
+        def run(T, ne, nh, v):
+            return ts.synthesize(
+                R,
+                T,
+                ne,
+                v,
+                nh=nh,
+                los=a.los,
+                coord=coord,
+                dl=dl,
+                cube=(a.case == "line"),
+                dv=1.0,
+                crop_rel=1e-6,
+                profile=a.profile,
+                **extra,
+            )
     elif a.case == "aia171":
         from bifrost_proto.responses import InstrumentResponseTable
 
@@ -141,17 +150,19 @@ def main():
         R = ts.Response.band(
             t.logt, np.asarray(t.table), t.logne, ne_outside="zero", units="DN cm5 s-1 pix-1", name="aia171"
         )
-        run = lambda T, ne, nh, v: ts.synthesize(
-            R, T, ne, nh=nh, los=a.los, coord=coord, dl=dl, refine=False, **extra
-        )
+
+        def run(T, ne, nh, v):
+            return ts.synthesize(R, T, ne, nh=nh, los=a.los, coord=coord, dl=dl, refine=False, **extra)
     elif a.case == "old":
         sys.path.insert(0, a.old)
         import spectral_cube_fused as sf
 
         axis = -1 if a.los == "z" else -3
-        run = lambda T, ne, nh, v: sf.synthesize_fused(
-            T, ne, ne * nh, v, coord * 1e3, dl * 1e3, axis, 15.999, ln, lT, G, dv_kms=1.0
-        )
+
+        def run(T, ne, nh, v):
+            return sf.synthesize_fused(
+                T, ne, ne * nh, v, coord * 1e3, dl * 1e3, axis, 15.999, ln, lT, G, dv_kms=1.0
+            )
     else:
         sys.exit("unknown case")
 
@@ -191,11 +202,17 @@ def main():
         "case": a.case,
         "absorb": a.absorb,
         "conserve_density": a.conserve,
-        "refine": not a.no_refine,
+        "refine": a.case in ("line", "moments") and not a.no_refine,  # aia171 runs with refine=False
         "order": a.order,
         "los": a.los,
         "time_s": round(dt, 3),
         "inputs_GB": round(sum(x.nbytes for x in (T, ne, nh, v)) / 1e9, 2),
+        "absorber_inputs_GB": round(
+            sum(x.nbytes for x in extra.get("opacity", ts.Opacity.grey(T)).populations) / 1e9
+            if "opacity" in extra
+            else (extra["alpha"].nbytes / 1e9 if "alpha" in extra else 0.0),
+            2,
+        ),
         "extra_peak_GB": round((peak - rss0) / 1e9, 3),
     }
     M0 = out["M0"] if a.case == "old" else out.M0
@@ -204,7 +221,9 @@ def main():
         res["cube_order"] = "F" if out.I.flags.f_contiguous else "C"
         res["profile"] = a.profile
         res["t_vaxis_s"] = round(out.info["time_velocity_axis"], 3)
-        res["flux_cube_over_M0"] = float(out.I.astype(np.float64).sum() / np.nansum(M0.astype(np.float64)))
+        # float64 accumulation, one plane at a time (no full-size temporary); dv = 1 km/s
+        flux = sum(np.nansum(out.I[i], dtype=np.float64) for i in range(out.I.shape[0])) * 1.0
+        res["flux_cube_over_M0"] = float(flux / np.nansum(M0, dtype=np.float64))
     if a.case == "aia171":
         e = L("aia171")
         if a.los == "z":

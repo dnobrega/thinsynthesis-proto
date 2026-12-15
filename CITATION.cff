@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: "Nóbrega-Siverio"
     given-names: "Daniel"
-version: "0.4.1"
+version: "0.5.0"
 repository-code: "https://github.com/dnobrega/thinsynthesis-proto"
 license: "BSD-3-Clause"
 keywords:

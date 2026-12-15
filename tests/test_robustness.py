@@ -14,7 +14,10 @@ Z = np.arange(40) * 0.1
 
 def column_box(T_col, ne_col=1e10, v_col=0.0, n2=(2, 3)):
     shp = (*n2, np.size(T_col))
-    f = lambda x: np.ascontiguousarray(np.broadcast_to(np.asarray(x, dtype=np.float32), shp))
+
+    def f(x):
+        return np.ascontiguousarray(np.broadcast_to(np.asarray(x, dtype=np.float32), shp))
+
     T, ne, v = f(T_col), f(ne_col), f(v_col)
     return T, ne, (np.float32(0.85) * ne).astype(np.float32), v
 

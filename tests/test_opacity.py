@@ -336,7 +336,10 @@ def test_kernel_matches_reference_with_absorption(side, decreasing, periodic, co
         R, Tb, neb, vb, nh=neb, coord=z, cube=False, observer_side=side, periodic=periodic,
         opacity=opac(171.0, a, b, c), conserve_density=conserve, **kw,
     )  # fmt: skip
-    f64 = lambda x: x[0, 0].astype(np.float64)
+
+    def f64(x):
+        return x[0, 0].astype(np.float64)
+
     sig = [sigma_bf_cm2(171.0, sp) for sp in SPECIES]
     M0, M1, M2, _, tau = ref_column(
         R, f64(Tb), f64(neb), f64(neb), f64(vb), z, None, periodic=periodic, refine=True, dlogT=0.05,
@@ -374,23 +377,42 @@ def isolated_cell(nsub, T=(1e5, 1e6, 5e5)):
 
 
 def test_absorber_next_to_empty_cells_has_no_spike():
-    """Review of 0.4.0: the log-linear shape towards a zero neighbour put the whole column in
-    one or two sub-cells, so M0 depended on the parity of the refinement (0.508-0.523).
-    The linear conservative profile is bounded and M0 converges smoothly."""
+    """Reviews of 0.4.0 and 0.4.1: next to an empty cell the rescaled log-linear profile put
+    the whole column in one or two sub-cells (7n), and the rescaled linear one still
+    exceeded the neighbours (1.32n). The slope-limited profile is flat at an extremum, so
+    M0 no longer depends on the refinement at all."""
     from thinsynthesis._kernels import _cons_profile
 
     for nk in (2, 3, 7, 8, 64):
-        f = np.abs((np.arange(nk) + 0.5) / nk - 0.5)  # distance from the centre in cell units
-        kn = np.where((np.arange(nk) + 0.5) / nk < 0.5, 0, 2)
+        o = (np.arange(nk) + 0.5) / nk - 0.5
         out = np.empty(nk)
-        _cons_profile(np.array([0.0, 1.0, 0.0]), 1, f, kn, nk, out)
-        assert out.mean() == pytest.approx(1.0, rel=1e-12)
-        assert out.min() >= 0 and out.max() <= 4 / 3 + 1e-12
+        _cons_profile(0.0, 1.0, 0.0, True, True, 1.0, 1.0, 0.5, o, nk, out)
+        np.testing.assert_array_equal(out, 1.0)
     res = [isolated_cell(m) for m in (7, 8, 16, 64)]
     np.testing.assert_allclose([t for t, _ in res], 3.0, rtol=1e-6)
-    ratios = [q for _, q in res]
-    assert max(ratios) - min(ratios) < 3e-3
-    np.testing.assert_allclose(ratios[-2], ratios[-1], rtol=5e-4)
+    np.testing.assert_allclose([q for _, q in res], res[0][1], rtol=1e-6)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_profile_is_conservative_monotone_and_bounded(seed):
+    """Random cells on a stretched grid: the mean is the cell value, the profile is linear
+    and monotone, and every value (also the faces) lies between the neighbouring cells."""
+    from thinsynthesis._kernels import _cons_profile
+
+    rng = np.random.default_rng(seed)
+    xm, xk, xp = 10 ** rng.uniform(-3, 3, 3) * (rng.random(3) > 0.2)
+    dist_m, dist_p = rng.uniform(0.1, 3.0, 2)
+    h = 0.25 * (dist_m + dist_p)  # faces at the midpoints
+    nk = int(rng.integers(2, 40))
+    o = 2 * h * ((np.arange(nk) + 0.5) / nk - 0.5)
+    out = np.empty(nk)
+    _cons_profile(xm, xk, xp, True, True, dist_m, dist_p, h, o, nk, out)
+    np.testing.assert_allclose(out.mean(), xk, rtol=1e-12, atol=1e-300)
+    lo, hi = min(xm, xk, xp), max(xm, xk, xp)
+    faces = xk + (out[-1] - out[0]) / (o[-1] - o[0]) * np.array([-h, h])
+    for v in (*out, *faces):
+        assert lo * (1 - 1e-12) <= v <= hi * (1 + 1e-12)
+    assert np.all(np.diff(out) >= 0) or np.all(np.diff(out) <= 0)
 
 
 def test_zero_cell_stays_empty():
@@ -398,14 +420,14 @@ def test_zero_cell_stays_empty():
     from thinsynthesis._kernels import _cons_profile
 
     out = np.empty(4)
-    _cons_profile(np.array([5.0, 0.0, 7.0]), 1, np.full(4, 0.3), np.array([0, 0, 2, 2]), 4, out)
+    _cons_profile(5.0, 0.0, 7.0, True, True, 1.0, 1.0, 0.5, np.linspace(-0.375, 0.375, 4), 4, out)
     assert np.all(out == 0.0)
 
 
 def test_alpha_and_populations_agree_closely():
     """With a uniform total alpha made of different species in neighbouring cells, the two
-    paths differ only by the sub-cell placement of each species (9.9 % with the 0.4.0
-    log-linear shape); the linear profile keeps it small."""
+    paths differed by the sub-cell placement of each species (9.9 % in 0.4.0, 2.2 % in
+    0.4.1). Each species is at an extremum, so the limited profile is flat and both agree."""
     R = ts.Response.band(np.linspace(4, 7.5, 71), np.ones(71), weight="none")
     T = np.array([1e5, 1e6, 5e5], np.float32).reshape(1, 1, 3)
     z = np.array([0.5, 1.5, 2.5])
@@ -418,4 +440,4 @@ def test_alpha_and_populations_agree_closely():
     a = ts.synthesize(R, T, None, opacity=o, **kw)
     b = ts.synthesize(R, T, None, alpha=al, **kw)
     np.testing.assert_allclose(a.tau, b.tau, rtol=1e-6)
-    assert abs(a.M0[0, 0] / b.M0[0, 0] - 1) < 0.03
+    np.testing.assert_allclose(a.M0, b.M0, rtol=1e-6)

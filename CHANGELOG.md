@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0
+
+Changes after a review of 0.4.1.
+
+**Fixed**
+- Contribution metrics ignored the absorption inside each sample: a uniform slab with τ = 10 seen from above gave `z_mean` = 0.5, quantiles [0.05, 0.95] and 10 % from the top tenth, instead of 0.90005, [0.70051, 0.99487] and 63.2 %. `z_mean`, `z_lo`/`z_hi` and `frac_band` now integrate the exp(−Δτ·u) profile of each sample (stable for small and large Δτ). M0 and τ were already right.
+- The refinement trigger depended on how R(T) was tabulated: a triangle on nodes [5, 6, 7] and the same function on [5, 5.5, 6, 7] gave M0 = 9.00×10²⁵ and 4.47×10²⁶ with refinement, because `logT_band()` kept only the nodes above threshold ([6, 6]). It now covers the support of the interpolated function, and extends to infinity on a clamped side.
+- The 0.4.1 profile, a rescaled linear one, could exceed the neighbouring cells (1.32n for [0, n, 0]), which the changelog did not say. Absorbers (and nₑ, n_H with `conserve_density`) now use a slope-limited linear profile about the cell centre: conservative without rescaling, monotone, between the neighbouring cell values, uniform at an extremum. `alpha=` and `opacity=` now agree exactly in the review test of 0.4.0.
+- Non-finite `coord`, table axes, `lambda0`, `m_u` or `grph`, and negative `lambda0` or `m_u`, are rejected instead of producing infinite axes or invalid columns.
+- Lint failed with older ruff versions (12 findings with 0.12.0: lambda assignments, an import after `sys.path`, the name `I`). Fixed, with an explicit rule set in `pyproject.toml` and ruff pinned in CI.
+
+**Added**
+- A warning when an `Opacity` is evaluated more than 1 % away from the response `lambda0`.
+- `info` records `refine`, `refine_dlogT`, `n_sub_max`, `band_frac`, `subcell_profile`, `xi`, `instr` and, with a cube, `dv`, `profile`, `k_sigma`, `eps_cut_rel`, `crop_rel` and `v_range`.
+- `save_hdf5` records the filter in the attribute `compression` and also shuffles with Zstd. CI installs the `io` extra, so the HDF5 tests run.
+- `bench/bench.py` records `absorber_inputs_GB`, reports `refine` as actually run, and sums the cube one plane at a time in float64 (no full-size float64 copy).
+
 ## 0.4.1
 
 Changes after a review of 0.4.0.

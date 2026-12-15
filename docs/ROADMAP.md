@@ -14,6 +14,10 @@
 5. **Line self-absorption.** This is a frequency-dependent τ(v) and needs one opacity per velocity bin. The per-column sample arrays already hold μ and σ, so it can be added as an optional branch of the spectrum loop, with a cost of O(n_samples × n_v) per column.
 6. **τ = 1 height maps**, alongside the contribution metrics.
 
+## Performance
+
+- **A direct path for images**: with `cube=False`, no velocity and no metrics, accumulate M0 (and τ, walking from the observer) without storing samples, widths and moments. To be measured against the generic kernel, which is memory-bound in this mode, before generalising.
+
 ## Responses
 
 - **Several responses in one pass.** For example the six AIA channels, or a list of lines: the inputs are read once and only the table lookup is repeated. The kernel is limited by memory bandwidth in moments-only mode, so this is close to an N× speed-up.

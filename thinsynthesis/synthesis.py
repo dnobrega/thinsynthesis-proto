@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
 from timeit import default_timer as timer
 
@@ -279,9 +280,12 @@ def synthesize(
 
     Metrics
     -------
-    metrics : True -> z_peak (max contribution per unit length), z_mean (weighted),
-        z_lo / z_hi (``quantiles`` of the cumulative contribution, interpolated inside cells)
-        and frac_band (fraction of M0 coming from ``z_band`` = (z1, z2))
+    metrics : True -> z_peak (centre of the sample with the largest mean contribution per
+        unit length), z_mean (contribution-weighted), z_lo / z_hi (``quantiles`` of the
+        cumulative contribution) and frac_band (fraction of M0 coming from ``z_band`` =
+        (z1, z2)). Inside a sample the contribution is spread uniformly, or as
+        exp(-dtau u) from the observer-side face when the sample absorbs, so they are
+        exact for any optical thickness of the sample.
     """
     t_all = timer()
     if not isinstance(response, Response):
@@ -310,6 +314,13 @@ def synthesize(
     )
     if any(a is None for a in absorbers):  # never let a dummy array stand for a field
         raise ValueError("every absorber population must be a 3D array")
+    lam_op = opacity.wavelength_A if opacity is not None else None
+    if lam_op is not None and response.lambda0 is not None and abs(response.lambda0 / lam_op - 1) > 0.01:
+        warnings.warn(
+            f"the opacity is evaluated at {lam_op} A but the response has lambda0 = {response.lambda0}; "
+            "if lambda0 is in Angstrom, they should normally be the same line or band",
+            stacklevel=2,
+        )
     sig_ab = np.zeros(3)
     sig_ab[: len(absorbers)] = opacity.sigma_cm2 if opacity is not None else ()
     has_abs = opacity is not None
@@ -344,8 +355,8 @@ def synthesize(
         if nh is not None:
             nh_arr, nh_scale = nh, 1.0
         elif rho is not None:
-            if grph is None or not grph > 0:
-                raise ValueError("rho needs grph (mean mass per hydrogen atom, g)")
+            if grph is None or not (math.isfinite(grph) and grph > 0):
+                raise ValueError("rho needs a finite grph > 0 (mean mass per hydrogen atom, g)")
             nh_arr, nh_scale = rho, 1.0 / float(grph)
         else:
             raise ValueError(f"weight '{response.weight}' needs nh or rho+grph")
@@ -361,6 +372,8 @@ def synthesize(
     ll = np.asarray(coord, dtype=np.float64).ravel()
     if ll.size != nlos:
         raise ValueError(f"coord has {ll.size} points, the LOS axis has {nlos}")
+    if not np.all(np.isfinite(ll)):
+        raise ValueError("coord must be finite")
     d = np.diff(ll)
     if nlos > 1 and not (np.all(d > 0) or np.all(d < 0)):
         raise ValueError("coord must be strictly monotonic")
@@ -381,7 +394,10 @@ def synthesize(
     st = T.strides
     row, other = (tr[0], tr[1]) if abs(st[tr[0]]) >= abs(st[tr[1]]) else (tr[1], tr[0])
     perm = (row, other, ax)
-    P = lambda a: np.transpose(a, perm) if a is not None else K_DUMMY
+
+    def P(a):
+        return np.transpose(a, perm) if a is not None else K_DUMMY
+
     Tp = P(T)
     inner_los = abs(Tp.strides[2]) <= abs(Tp.strides[1])
     n1 = Tp.shape[0]
@@ -535,8 +551,29 @@ def synthesize(
         "response": response.name,
         "kind": response.kind,
         "lambda0": response.lambda0,
+        "refine": bool(refine),
+        "refine_dlogT": float(refine_dlogT),
+        "n_sub_max": int(n_sub_max),
+        "band_frac": float(band_frac),
         "conserve_density": bool(conserve_density),
+        "subcell_profile": "T, v: interpolated; n_e, n_H: "
+        + ("slope-limited linear (conservative)" if conserve_density else "log-linear")
+        + "; absorbers: slope-limited linear (conservative)",
         **(opacity.info() if has_abs else {}),
+        "xi": float(xi),
+        "instr": float(instr),
+        **(
+            {
+                "dv": float(dv),
+                "profile": profile,
+                "k_sigma": float(k_sigma),
+                "eps_cut_rel": float(eps_cut_rel),
+                "crop_rel": None if crop_rel is None else float(crop_rel),
+                "v_range": None if v_range is None else f"{float(v_range[0])},{float(v_range[1])}",
+            }
+            if do_cube
+            else {}
+        ),
         "weight": response.weight,
         "units": f"[{response.units or 'R'}]{WEIGHT_UNITS[response.weight]} (M0)",
         "length_unit": length_unit,

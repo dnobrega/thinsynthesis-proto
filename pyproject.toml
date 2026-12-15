@@ -36,3 +36,11 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 110
+
+[tool.ruff.lint]
+# explicit, so the result does not depend on the ruff version's defaults
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# `I` is the physical name of the specific intensity cube (public attribute)
+"thinsynthesis/synthesis.py" = ["E741"]

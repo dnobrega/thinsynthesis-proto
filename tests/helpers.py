@@ -30,7 +30,10 @@ def box(los, T_col, ne_pix, u0, n2=(3, 2), order="C", nh_factor=0.85):
     )
     v = np.full(shp, u0)
     ax = LOS_AXIS[los]
-    mv = lambda a: np.require(np.moveaxis(a, -1, ax).astype(np.float32), requirements=order)
+
+    def mv(a):
+        return np.require(np.moveaxis(a, -1, ax).astype(np.float32), requirements=order)
+
     T, ne, v = mv(T), mv(ne), mv(v)
     nh = np.require((np.float32(nh_factor) * ne).astype(np.float32), requirements=order)
     return T, ne, nh, v

@@ -12,6 +12,20 @@
 - **aia171**: the bifrost-proto AIA 171 response table as a `band` response;
 - **old**: `spectral_cube_fused.synthesize_fused` from spectral-cube-proto, the previous prototype (measured with 0.1.0).
 
+## Version 0.5.0
+
+Same cases. Times, memory and the AIA 171 comparison are unchanged within the scatter:
+
+| case | absorption | time | of which velocity-axis pass | extra memory | absorber inputs |
+|---|---|---|---|---|---|
+| line (cube + moments) | none | 1.44–1.45 s | 0.27–0.28 s | 0.28 GB | — |
+| line | `alpha` / `pops` | 1.58–1.60 / 1.70–1.71 s | 0.33 / 0.37–0.39 s | 0.29 / 0.31 GB | 0.48 / 1.43 GB |
+| moments only | none / `alpha` / `pops` | 0.27–0.29 / 0.33–0.34 / 0.37 s | — | 0.02 / 0.03 / 0.05 GB | — / 0.48 / 1.43 GB |
+| aia171 (band) | none | 0.25 s | — | 0.01 GB | — |
+
+- The wider refinement trigger (the support of the interpolated R) does not change the line time on this snapshot.
+- With the slope-limited profile, `conserve_density=True` changes M0 by −0.06 % in the median (5–95 %: −0.17 … −0.02 %, max 0.5 %, total −0.07 %) with the default refinement, half of the 0.4.1 value.
+
 ## Version 0.4.1: absorption
 
 Absorbers at 195.119 Å (`--absorb`). The snapshot has no non-equilibrium H/He populations (`do_hion = do_helium = 0`), so **synthetic** ones are built from n_H and T, and the line is the O VI-like G(T) moved to 195.119 Å. This is an artificial case to time the code paths: the τ, M0 and cube it gives have no physical meaning. `alpha` passes α = Σσᵢnᵢ as one 3D array; `pops` passes the three populations through `Opacity.bf_h_he`. Layout F, LOS z, best of three runs on a machine with background load:
