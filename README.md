@@ -6,7 +6,7 @@
 
     I = ∫ W(nₑ, n_H) · R(nₑ, T) · φ(v) dl
 
-along a Cartesian line of sight. R is a table that you supply. It can be a CHIANTI contribution function of a spectral line, the temperature response of an imager channel, or a made-up response used to test an instrument design. The package does not depend on any simulation code: you pass the 3D arrays (T, nₑ, n_H or ρ, v) and the grid. It works directly on arrays from [bifrost-proto](https://github.com/dnobrega/bifrost-proto), which are Fortran-ordered, in Mm and km/s.
+along a Cartesian line of sight. R is a table that you supply. It can be a CHIANTI contribution function of a spectral line, the temperature response of an imager channel, or a made-up response used to test an instrument design. The package does not depend on any simulation code: you pass the 3D arrays (T, nₑ, n_H or ρ, v) and the grid.
 
 
 **Author:** 
@@ -31,7 +31,6 @@ Everything that runs per cell runs in a single Numba kernel, one column at a tim
 - contribution-height metrics;
 - optional continuum absorption: a given α, or EUV photoionisation of H I, He I and He II.
 
-No 3D temporary arrays are created.
 
 ## Installation
 
