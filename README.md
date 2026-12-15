@@ -44,7 +44,7 @@ For development:
 ```bash
 git clone https://github.com/dnobrega/thinsynthesis-proto.git
 cd thinsynthesis-proto
-pip install -e .
+pip install -e ".[test]"
 pytest
 ```
 
