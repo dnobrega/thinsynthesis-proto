@@ -16,11 +16,14 @@
 
 ## Performance
 
-- **A direct path for images**: with `cube=False`, no velocity and no metrics, accumulate M0 (and τ, walking from the observer) without storing samples, widths and moments. To be measured against the generic kernel, which is memory-bound in this mode, before generalising.
+- **A direct path for images**: with `cube=False`, no velocity and no metrics, accumulate M0 (and τ, walking from the observer) without storing samples, widths and moments. Measured in 0.5.1 with a prototype limited to `refine=False`: 229 → 177 ms without absorption and 280 → 224 ms with α (512×512×453, F order, LOS z, 18 threads), 1.3×, with identical M0 and τ. The general kernel is therefore not purely memory-bound in this mode. Worth adding if it shares the table lookup, weights, validation and attenuation with the general kernel rather than copying them, and if it covers refinement (the default), checked against the general kernel for M0, τ and invalid columns in C/F order and the three LOS.
+- **Tile size and work distribution**: the kernel uses tiles of 64 columns along the contiguous transverse axis, dealt cyclically to up to four chunks per thread. Try 32/64/128 and other chunk ratios, with emission spread evenly and concentrated in a few columns; change only for a reproducible gain in time and memory.
+- **Absorber scratch in the input precision**: the populations are copied to a float64 tile (0.98 MB for 3 species and 64×640 cells, 0.49 MB in float32). Secondary to the cube memory.
+- **Fixed velocity axis for time series**: `v_range` skips the first pass (19 % faster for a cube in the review's test) and gives every snapshot the same axis; the flux outside the window must then be checked.
 
 ## Responses
 
-- **Several responses in one pass.** For example the six AIA channels, or a list of lines: the inputs are read once and only the table lookup is repeated. The kernel is limited by memory bandwidth in moments-only mode, so this is close to an N× speed-up.
+- **Several responses in one pass.** For example the six AIA channels, or a list of lines: the inputs are read once and only the table lookup is repeated. The gain has to be measured (1, 3 and 6 responses against separate calls with the same discretisation); refining the union of the cells that each response would refine can change the results with respect to separate calls.
 - **Tables with a third axis**, such as photospheric radiation temperature or distance for coronal forbidden lines (`create_goft_tables_pcorona_rphot.pro`).
 - **Interpolation in log R** as an option.
 
@@ -32,7 +35,7 @@
 
 ## Large cubes
 
-- Writing the cube by blocks of rows straight to HDF5/Zarr, so a cube larger than memory can be produced (today `max_cube_gb` stops it before allocation).
+- Writing the cube by blocks of rows straight to HDF5/Zarr, so a cube larger than memory can be produced (today `max_cube_gb` stops it before allocation). Start with a fixed `v_range` and a writer fed with finished blocks (a bounded queue if compression overlaps the computation); compare with the in-memory cube and measure the RSS peak and the write rate separately. At 640³, seven float32 inputs take 7.3 GB and a 2001-bin cube 3.3 GB more.
 - Choosing the velocity axis before allocation from a flux threshold (today `crop_rel` trims after the run).
 
 ## Geometry

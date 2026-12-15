@@ -71,7 +71,7 @@ def test_refinement_does_not_depend_on_collinear_nodes():
     out = []
     for axis, table in (([5, 6, 7], [0, 1, 0]), ([5, 5.5, 6, 7], [0, 0.5, 1, 0])):
         R = ts.Response.band(axis, table, weight="ne2")
-        assert R.logT_band() == (5.0, 7.0)
+        np.testing.assert_allclose(R.logT_band(), (5.001, 6.999), rtol=1e-12)  # threshold crossings
         out.append(ts.synthesize(R, T, ne, coord=[0.5, 1.5], refine_dlogT=0.03, n_sub_max=16).M0.item())
     np.testing.assert_allclose(out[0], out[1], rtol=1e-12)
     np.testing.assert_allclose(out[0], 4.47e26, rtol=1e-2)
@@ -79,11 +79,11 @@ def test_refinement_does_not_depend_on_collinear_nodes():
 
 def test_band_with_clamp_extends_to_infinity():
     R = ts.Response.band([5, 6, 7], [1, 1, 0], weight="none", T_outside="clamp")
-    assert R.logT_band() == (-np.inf, 7.0)
+    assert R.logT_band() == pytest.approx((-np.inf, 6.999), rel=1e-12)
     R = ts.Response.band([5, 6, 7], [0, 1, 1], weight="none", T_outside="clamp")
-    assert R.logT_band() == (5.0, np.inf)
+    assert R.logT_band() == pytest.approx((5.001, np.inf), rel=1e-12)
     R = ts.Response.band([5, 6, 7], [0, 1, 1], weight="none")  # zero outside: table end
-    assert R.logT_band() == (5.0, 7.0)
+    assert R.logT_band() == pytest.approx((5.001, 7.0), rel=1e-12)
 
 
 # ------------------------------------------------------------- validation

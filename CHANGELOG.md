@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+Changes after a performance review of 0.5.0.
+
+**Fixed**
+- Quantiles 0 and 1 inside an opaque sample were infinite: a slab with τ = 100 and `quantiles=(0, 1)` gave [−inf, 1] seen from above and [0, inf] from below, because the inverse of the in-sample distribution took log1p(−1) when the transmission rounded to zero. The inverse now returns the faces exactly at 0 and 1, and for the upper half it uses (1 − F) + F·e^(−Δτ), a sum of positive terms.
+- The refinement band still depended on nodes below the threshold: adding the collinear node (5.0005, 0.0005) to [5, 6, 7] → [0, 1, 0] moved its lower end from 5 to 5.0005, and M0 of a column with log T = [5, 5.0004] and nₑ = [10¹², 10⁹] cm⁻³ went from 2.45×10²⁶ to 4.00×10²² (with `refine_dlogT=1e-4`). `logT_band()` now returns the points where the interpolated table crosses the threshold (5.001 and 6.999 for that triangle). They do not move when collinear nodes are inserted, and the table end, or infinity with `T_outside="clamp"`, is used only when the first or last node is above the threshold. On a 512×512×453 Bifrost snapshot this changes M0 by at most 0.08 % in a pixel for aia171 (2×10⁻⁶ in total) and 5×10⁻⁵ for an O VI-like line.
+
+**Performance**
+- A streaming kernel for M0 maps (no velocity, no metrics, no refinement) was measured against the general one: 229 → 177 ms without absorption and 280 → 224 ms with α, for a 512×512×453 snapshot (F order, LOS z, 18 threads). It is not included: the gain is 1.3× for a restricted case, and it would duplicate the validation, the table lookup, the weights and the attenuation of the general kernel. Recorded in the roadmap.
+
 ## 0.5.0
 
 Changes after a review of 0.4.1.

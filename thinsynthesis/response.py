@@ -207,21 +207,28 @@ class Response:
     def logT_band(self, frac=1e-3):
         """log T interval where R (interpolated, max over n_e) can exceed frac * max|R|.
 
-        Used to decide where refinement matters. It covers the whole support of the
-        interpolated function: the segments next to the first and last nodes above the
-        threshold are included (R is linear there and crosses the threshold inside them),
-        so inserting a collinear node does not change it. With ``T_outside="clamp"`` a band
-        that reaches an end of the table extends to infinity on that side."""
-        r = np.max(np.abs(self._tab), axis=0)
+        Used to decide where refinement matters. R is linear in log T between nodes and
+        bounded there by the interpolated node maxima r_i = max over n_e of |R|, so the band
+        runs from where r(log T) first rises above the threshold to where it last falls
+        below it: the crossing points inside the segments next to the first and last nodes
+        above threshold. Inserting a collinear node does not move them. At an end of the
+        table the band stops at the last node, or extends to infinity with
+        ``T_outside="clamp"`` (R keeps its end value there)."""
+        r = np.max(np.abs(self._tab), axis=0).astype(np.float64)
         lt = np.asarray(self._lt[0], dtype=np.float64)
-        idx = np.nonzero(r > frac * r.max())[0] if r.max() > 0 else np.arange(lt.size)
+        n = lt.size
+        thr = frac * r.max()
+        idx = np.nonzero(r > thr)[0] if r.max() > 0 else np.arange(n)
         if idx.size == 0:
-            idx = np.arange(lt.size)
+            idx = np.arange(n)
         i0, i1 = int(idx[0]), int(idx[-1])
-        lo, hi = float(lt[max(i0 - 1, 0)]), float(lt[min(i1 + 1, lt.size - 1)])
-        if self.T_outside == "clamp":
-            lo = -np.inf if i0 == 0 else lo
-            hi = np.inf if i1 == lt.size - 1 else hi
+
+        def cross(a, b):  # where r crosses thr on the segment from node a (below) to node b (above)
+            return float(lt[a] + (thr - r[a]) / (r[b] - r[a]) * (lt[b] - lt[a]))
+
+        clamp = self.T_outside == "clamp"
+        lo = cross(i0 - 1, i0) if i0 > 0 else (-np.inf if clamp else float(lt[0]))
+        hi = cross(i1 + 1, i1) if i1 < n - 1 else (np.inf if clamp else float(lt[-1]))
         return lo, hi
 
     def __call__(self, T, ne=None):

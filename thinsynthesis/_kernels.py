@@ -57,10 +57,22 @@ def _att_cdf(d, u):
 
 @njit(fastmath=FM, cache=True)
 def _att_inv(d, F):
-    """u such that _att_cdf(d, u) = F."""
+    """u such that _att_cdf(d, u) = F, in [0, 1].
+
+    u = -log(1 - F (1 - e^-d)) / d. The ends are exact (F = 0 -> 0, F = 1 -> 1, also when
+    e^-d underflows), and for F > 1/2 the argument is formed as (1 - F) + F e^-d, a sum
+    of positive terms, so it never rounds to log(0) in an opaque sample."""
+    if F <= 0.0:
+        return 0.0
+    if F >= 1.0:
+        return 1.0
     if d < 1e-9:
         return F
-    return -math.log1p(F * math.expm1(-d)) / d
+    if F <= 0.5:
+        u = -math.log1p(F * math.expm1(-d)) / d
+    else:
+        u = -math.log((1.0 - F) + F * math.exp(-d)) / d
+    return min(max(u, 0.0), 1.0)
 
 
 @njit(fastmath=FM, cache=True)
