@@ -44,18 +44,21 @@ def _loglin(xk, xn, f):
 
 
 @njit(fastmath=FM, cache=True)
-def _cons_factor(col, k, fsub, knsub, nk):
-    """Factor that rescales the log-linear sub-cell profile of cell k so that its mean over
-    the nk equal sub-cells is exactly col[k] (the cell content is conserved)."""
+def _cons_profile(col, k, fsub, knsub, nk, out):
+    """Conservative sub-cell profile of a non-negative cell quantity (absorber or density):
+    linear from the cell value towards the neighbour on each side (f <= 1), rescaled so
+    that the mean over the nk equal sub-cells is exactly col[k]. Every value lies between
+    col[k] and the neighbour (times the rescaling), so a zero neighbour gives no spike and
+    a zero cell gives zeros."""
     xk = col[k]
-    if not (xk > 0.0):
-        return 0.0
     acc = 0.0
     for s in range(nk):
-        acc += _loglin(xk, col[knsub[s]], fsub[s])
-    if not (acc > 0.0):  # cannot happen for xk > 0 (f <= 1/2 inside a cell); keep the shape
-        return 1.0
-    return xk * nk / acc
+        f = fsub[s]
+        out[s] = (1.0 - f) * xk + f * col[knsub[s]]
+        acc += out[s]
+    c = xk * nk / acc if (xk > 0.0 and acc > 0.0) else 0.0
+    for s in range(nk):
+        out[s] *= c
 
 
 # ----------------------------------------------------------------------------- table
@@ -225,10 +228,10 @@ def synth_kernel(
         bne = np.empty((JB, nlos) if has_ne else (1, 1), dtype=NE.dtype)
         bnh = np.empty((JB, nlos) if has_nh else (1, 1), dtype=NH.dtype)
         bv = np.empty((JB, nlos) if has_v else (1, 1), dtype=V.dtype)
-        bab = np.empty((3, JB, nlos) if nab > 0 else (1, 1, 1))
+        bab = np.empty((nab, JB, nlos) if nab > 0 else (1, 1, 1))
         fsub = np.empty(nsub_max)
         knsub = np.empty(nsub_max, dtype=np.int64)
-        fac_ab = np.ones(3)
+        prof = np.empty((nab + 2 if do_refine else 1, nsub_max if do_refine else 1))  # absorbers, n_e, n_H
         lnT = np.empty(nlos)
         lne = np.empty(nlos)
         nsub = np.ones(nlos, dtype=np.int64)
@@ -302,9 +305,10 @@ def synth_kernel(
                 # split into nsub[k] equal sub-cells. A whole cell uses its own values. A
                 # sub-cell takes the shape of a log-linear profile (linear for v) from the cell
                 # centre towards the neighbour on its side, at the sub-cell midpoint. Absorbers
-                # (and n_e, n_H if cons_dens) are then rescaled per cell so that the sub-cells
-                # hold exactly the cell content n_k * dl_k: the reconstruction is positive and
-                # conservative, so tau never depends on the refinement.
+                # (and n_e, n_H if cons_dens) instead take a LINEAR profile rescaled per cell
+                # so that the sub-cells hold exactly the cell content n_k * dl_k: positive,
+                # bounded (no spike next to a zero cell) and conservative, so tau never
+                # depends on the refinement.
                 ns = 0
                 for k in range(nlos):
                     nk = nsub[k]
@@ -321,8 +325,6 @@ def synth_kernel(
                     dist_m = dist_next[km] if has_m else 1.0
                     dist_p = dist_next[k] if has_p else 1.0
                     span = face_b[k] - face_a[k]
-                    fac_ne = 1.0
-                    fac_nh = 1.0
                     if nk > 1:
                         for s in range(nk):
                             off = (face_a[k] + span * (s + 0.5) / nk - ll[k]) * dirn  # > 0 towards k+1
@@ -335,12 +337,12 @@ def synth_kernel(
                                 fsub[s] = min(off / dist_p, 1.0)
                                 knsub[s] = kp
                         for a in range(nab):
-                            fac_ab[a] = _cons_factor(bab[a, jj], k, fsub, knsub, nk)
+                            _cons_profile(bab[a, jj], k, fsub, knsub, nk, prof[a])
                         if cons_dens:
                             if has_ne:
-                                fac_ne = _cons_factor(bne[jj], k, fsub, knsub, nk)
+                                _cons_profile(bne[jj], k, fsub, knsub, nk, prof[nab])
                             if has_nh:
-                                fac_nh = _cons_factor(bnh[jj], k, fsub, knsub, nk)
+                                _cons_profile(bnh[jj], k, fsub, knsub, nk, prof[nab + 1])
                     for s in range(nk):
                         e0 = face_a[k] + span * s / nk
                         e1 = face_a[k] + span * (s + 1) / nk
@@ -362,21 +364,22 @@ def synth_kernel(
                             g = 1.0 - f
                             xT = g * lnT[k] + f * lnT[kn]
                             if cons_dens:
-                                ne_s = _loglin(bne[jj, k], bne[jj, kn], f) * fac_ne if has_ne else 1.0
+                                ne_s = prof[nab, s] if has_ne else 1.0
                                 xne = _safe_log(ne_s) if has_ne else 0.0
                             else:
                                 xne = g * lne[k] + f * lne[kn]
                                 ne_s = math.exp(xne) if has_ne else 1.0
                             if has_nh:
-                                nh_s = _loglin(bnh[jj, k], bnh[jj, kn], f) * nh_scale
                                 if cons_dens:
-                                    nh_s *= fac_nh
+                                    nh_s = prof[nab + 1, s] * nh_scale
+                                else:
+                                    nh_s = _loglin(bnh[jj, k], bnh[jj, kn], f) * nh_scale
                             else:
                                 nh_s = 1.0
                             mu = vsign * (g * bv[jj, k] + f * bv[jj, kn]) if has_v else 0.0
                             al_s = 0.0
                             for a in range(nab):
-                                al_s += sig_ab[a] * _loglin(bab[a, jj, k], bab[a, jj, kn], f) * fac_ab[a]
+                                al_s += sig_ab[a] * prof[a, s]
                         if wmode == W_NE_NH:
                             W = ne_s * nh_s
                         elif wmode == W_NE2:

@@ -78,6 +78,7 @@ def main():
     ap.add_argument("--profile", default="bin")
     ap.add_argument("--absorb", default="none", choices=["none", "alpha", "pops"])
     ap.add_argument("--conserve", action="store_true", help="conserve_density=True")
+    ap.add_argument("--no-refine", action="store_true", help="refine=False (isolates the read cost)")
     a = ap.parse_args()
 
     L = lambda n: np.load(os.path.join(a.cache, n + ".npy"))
@@ -92,8 +93,9 @@ def main():
     ln, lT, G = tr_line()
 
     # Absorbers at 195.119 A. This snapshot has no non-equilibrium H/He populations
-    # (do_hion = do_helium = 0), so SYNTHETIC ones are built from n_H and T: they are only
-    # meant to time the absorption paths, not for physical conclusions.
+    # (do_hion = do_helium = 0), so SYNTHETIC ones are built from n_H and T, and the line is
+    # the O VI-like G(T) moved to 195.119 A: an artificial case to time the absorption paths,
+    # with no physical meaning.
     extra = {}
     if a.absorb != "none":
         n_buf = 3 if a.absorb == "pops" else 1
@@ -109,9 +111,14 @@ def main():
             extra["alpha"] = bufs[0]
     if a.conserve:
         extra["conserve_density"] = True
+    if a.no_refine and a.case in ("line", "moments"):
+        extra["refine"] = False
 
     if a.case in ("line", "moments"):
-        R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=1031.912, name="O VI-like")
+        if a.absorb == "none":
+            R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=1031.912, name="O VI-like")
+        else:  # ARTIFICIAL: the O VI-like G(T) placed at the opacity wavelength, for timing only
+            R = ts.Response.line(lT, G, ln, m_u=15.999, lambda0=195.119, name="synthetic timing case")
         run = lambda T, ne, nh, v: ts.synthesize(
             R,
             T,
@@ -184,6 +191,7 @@ def main():
         "case": a.case,
         "absorb": a.absorb,
         "conserve_density": a.conserve,
+        "refine": not a.no_refine,
         "order": a.order,
         "los": a.los,
         "time_s": round(dt, 3),

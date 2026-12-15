@@ -83,6 +83,9 @@ class Opacity:
             raise ValueError("populations, sigma_cm2 and species must have the same length")
         if len(self.populations) > 3:
             raise ValueError("at most three absorbers")
+        for name, pop in zip(self.species, self.populations):
+            if pop is None:
+                raise ValueError(f"the population of {name} is None")
         for name, sig in zip(self.species, self.sigma_cm2):
             if not (math.isfinite(sig) and sig > 0.0):
                 raise ValueError(f"sigma of {name} must be finite and > 0")

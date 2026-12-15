@@ -348,3 +348,74 @@ def test_kernel_matches_reference_with_absorption(side, decreasing, periodic, co
     np.testing.assert_allclose(r.M0[0, 0], M0, rtol=5e-5)
     np.testing.assert_allclose(r.M1[0, 0], M1, atol=5e-4)
     np.testing.assert_allclose(r.M2[0, 0], M2, rtol=5e-5)
+
+
+# ------------------------------------------------------------- review of 0.4.0
+def test_none_population_never_reaches_the_kernel():
+    with pytest.raises(ValueError, match="None"):
+        ts.Opacity.grey(None)
+    with pytest.raises(ValueError, match="None"):
+        ts.Opacity(populations=(None,), sigma_cm2=(1.0,), species=("HI",), model="x")
+    with pytest.raises(ValueError, match="give n_HI"):
+        ts.Opacity.bf_h_he(193.0, n_HI=None, omit=("HeI", "HeII"))  # None means not given
+
+
+def isolated_cell(nsub, T=(1e5, 1e6, 5e5)):
+    """Three cells, absorber [0, n, 0] with tau = 3 at 193 A, emission in all three."""
+    R = ts.Response.band(np.linspace(4, 7.5, 71), np.ones(71), weight="none")
+    Tb = np.array(T, np.float32).reshape(1, 1, 3)
+    n = 3 / (sigma_bf_cm2(193.0, "HI") * 1e8)
+    pop = np.array([0, n, 0], np.float32).reshape(1, 1, 3)
+    o = ts.Opacity.bf_h_he(193.0, n_HI=pop, omit=("HeI", "HeII"))
+    z = np.array([0.5, 1.5, 2.5])
+    r = ts.synthesize(R, Tb, None, coord=z, opacity=o, n_sub_max=nsub, refine_dlogT=1e-3, metrics=False)
+    thin = ts.synthesize(R, Tb, None, coord=z, refine=False)
+    return r.tau[0, 0], r.M0[0, 0] / thin.M0[0, 0]
+
+
+def test_absorber_next_to_empty_cells_has_no_spike():
+    """Review of 0.4.0: the log-linear shape towards a zero neighbour put the whole column in
+    one or two sub-cells, so M0 depended on the parity of the refinement (0.508-0.523).
+    The linear conservative profile is bounded and M0 converges smoothly."""
+    from thinsynthesis._kernels import _cons_profile
+
+    for nk in (2, 3, 7, 8, 64):
+        f = np.abs((np.arange(nk) + 0.5) / nk - 0.5)  # distance from the centre in cell units
+        kn = np.where((np.arange(nk) + 0.5) / nk < 0.5, 0, 2)
+        out = np.empty(nk)
+        _cons_profile(np.array([0.0, 1.0, 0.0]), 1, f, kn, nk, out)
+        assert out.mean() == pytest.approx(1.0, rel=1e-12)
+        assert out.min() >= 0 and out.max() <= 4 / 3 + 1e-12
+    res = [isolated_cell(m) for m in (7, 8, 16, 64)]
+    np.testing.assert_allclose([t for t, _ in res], 3.0, rtol=1e-6)
+    ratios = [q for _, q in res]
+    assert max(ratios) - min(ratios) < 3e-3
+    np.testing.assert_allclose(ratios[-2], ratios[-1], rtol=5e-4)
+
+
+def test_zero_cell_stays_empty():
+    """An empty cell keeps zero absorber in every sub-cell, whatever its neighbours."""
+    from thinsynthesis._kernels import _cons_profile
+
+    out = np.empty(4)
+    _cons_profile(np.array([5.0, 0.0, 7.0]), 1, np.full(4, 0.3), np.array([0, 0, 2, 2]), 4, out)
+    assert np.all(out == 0.0)
+
+
+def test_alpha_and_populations_agree_closely():
+    """With a uniform total alpha made of different species in neighbouring cells, the two
+    paths differ only by the sub-cell placement of each species (9.9 % with the 0.4.0
+    log-linear shape); the linear profile keeps it small."""
+    R = ts.Response.band(np.linspace(4, 7.5, 71), np.ones(71), weight="none")
+    T = np.array([1e5, 1e6, 5e5], np.float32).reshape(1, 1, 3)
+    z = np.array([0.5, 1.5, 2.5])
+    sH, sHe = sigma_bf_cm2(193.0, "HI"), sigma_bf_cm2(193.0, "HeI")
+    pH = np.array([1e-8 / sH, 0, 1e-8 / sH], np.float32).reshape(1, 1, 3)
+    pHe = np.array([0, 1e-8 / sHe, 0], np.float32).reshape(1, 1, 3)
+    o = ts.Opacity.bf_h_he(193.0, n_HI=pH, n_HeI=pHe, omit=("HeII",))
+    al = (sH * pH + sHe * pHe).astype(np.float32)
+    kw = {"coord": z, "n_sub_max": 8, "refine_dlogT": 1e-3}
+    a = ts.synthesize(R, T, None, opacity=o, **kw)
+    b = ts.synthesize(R, T, None, alpha=al, **kw)
+    np.testing.assert_allclose(a.tau, b.tau, rtol=1e-6)
+    assert abs(a.M0[0, 0] / b.M0[0, 0] - 1) < 0.03

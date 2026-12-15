@@ -270,11 +270,11 @@ def synthesize(
     ----------
     refine : split cells where log10 T jumps by more than refine_dlogT between neighbours
         (and the jump overlaps the response band), into up to n_sub_max sub-cells with
-        log-linear T, n_e, n_H and absorbers, and linear v. Each cell keeps its own width.
-        Absorbers are always reconstructed conservatively: the log-linear sub-cell profile
-        is rescaled so that each cell keeps its content n_k dl_k, so tau does not depend on
-        the refinement.
-    conserve_density : apply the same conservative rescaling to n_e and n_H in the
+        log-linear T, n_e, n_H and linear v. Each cell keeps its own width. Absorbers are
+        always reconstructed conservatively: a linear sub-cell profile rescaled so that
+        each cell keeps its content n_k dl_k (positive, bounded, no spike next to an empty
+        cell), so tau does not depend on the refinement.
+    conserve_density : use the same conservative linear profile for n_e and n_H in the
         emission (default False: plain log-linear sub-cell values, as before 0.4.0)
 
     Metrics
@@ -308,6 +308,8 @@ def synthesize(
         if opacity is not None
         else []
     )
+    if any(a is None for a in absorbers):  # never let a dummy array stand for a field
+        raise ValueError("every absorber population must be a 3D array")
     sig_ab = np.zeros(3)
     sig_ab[: len(absorbers)] = opacity.sigma_cm2 if opacity is not None else ()
     has_abs = opacity is not None

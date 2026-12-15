@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1
+
+Changes after a review of 0.4.0.
+
+**Fixed**
+- An `Opacity` with a `None` population (e.g. `Opacity.grey(None)`) reached the kernel with a 1×1×1 placeholder and read out of bounds. Populations are now checked when the object is built and again in `synthesize`.
+- Next to an empty cell, the rescaled log-linear sub-cell profile put the whole column of an absorber into one or two sub-cells, so M0 depended on the parity of the refinement (3 % between 7, 8 and 64 sub-cells in a three-cell test). Absorbers, and nₑ and n_H with `conserve_density=True`, now use a linear profile rescaled to the cell content: positive, bounded by the cell and neighbour values, and with no special case for zeros. The same test now varies by 0.07 %, and τ is still exact.
+- The bifrost-proto example of the absorption section used undefined names; it now reads the populations with `dd.get_var(..., units="cgs")` and shows how the response is built.
+
+**Changed**
+- `alpha=` and `opacity=` can still differ with refinement, because one reconstructs the sum and the other each species; the difference in the review's test went from 9.9 % to 2.2 %. Documented, with the change of `alpha=` with respect to 0.3.0.
+- Each sub-cell profile is computed once per cell and reused; the absorber scratch has one plane per active absorber.
+- `bench/bench.py`: the absorption cases are labelled artificial and placed at 195.119 Å; `--no-refine` isolates the cost of reading the absorbers.
+
 ## 0.4.0
 
 EUV continuum absorption by hydrogen and helium.

@@ -63,7 +63,7 @@ def ref_column(
     Cells span (fa, fb) = faces if given, else centre +- dl/2. A whole cell uses its own
     values; sub-cells interpolate from the centre towards the neighbour on their side.
     absorbers: list of (n_column, sigma); alpha = sum sigma n. In a refined cell each
-    absorber (and n_e, n_H if conserve_density) is rescaled so that the mean over the
+    absorber (and n_e, n_H if conserve_density) takes a linear profile rescaled so that the mean over the
     sub-cells is the cell value. Contributions are attenuated towards the observer."""
     n = len(Tc)
     fa, fb = faces if faces is not None else ref_faces(z, dl)
@@ -112,10 +112,10 @@ def ref_column(
                 for _, kn, f in geo
             ]
 
-        def conserved(q, k=k, nk=nk, shape=shape):
-            prof = shape(q)
+        def conserved(q, k=k, nk=nk, geo=geo):  # linear profile, rescaled to the cell value
+            prof = [(1 - f) * q[k] + f * q[kn] for _, kn, f in geo]
             tot = sum(prof)
-            return [x * q[k] * nk / tot if tot > 0 else 0.0 for x in prof]
+            return [x * q[k] * nk / tot if (tot > 0 and q[k] > 0) else 0.0 for x in prof]
 
         Ts = shape(Tc)
         nes = conserved(nec) if conserve_density else shape(nec)
