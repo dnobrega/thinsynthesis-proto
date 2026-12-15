@@ -276,16 +276,23 @@ BSD 3-Clause ([LICENSE](LICENSE)). Please cite the repository using [CITATION.cf
 
 ## References
 
-- The H I, He I, and He II ground-state photoionization cross sections
-are computed using Equation (1) and Table 1 of
-[Verner et al. (1996)](https://doi.org/10.1086/177435).
-- The He I fit is based on the absolute measurements of
-[Samson et al. (1994)](https://doi.org/10.1088/0953-4075/27/5/008).
-
+- The smooth ground-state photoionization cross sections of H I, He I,
+  and He II are evaluated using Equation (1) and Table 1 of
+  [Verner et al. (1996)](https://doi.org/10.1086/177435).
+  The He I fit is based on the absolute measurements of
+  [Samson et al. (1994)](https://doi.org/10.1088/0953-4075/27/5/008).
+- For comparison, see the alternative He I fit of
+  [Yan et al. (1998)](https://doi.org/10.1086/305420),
+  the absolute measurements of
+  [Samson & Stolte (2002)](https://doi.org/10.1016/S0368-2048(02)00026-9),
+  and the non-resonant calculations of
+  [Stark & Saenz (2011)](https://doi.org/10.1088/0953-4075/44/3/035004).
+  The implementation uses a smooth continuum and does not resolve
+  individual autoionizing resonances.
 - For the solar EUV absorption model, see
-[Anzer & Heinzel (2005)](https://doi.org/10.1086/427817).
-Their Equation (1) has a typographical error in the neutral-helium
-term, which should read `sigma_HeI * N_HeI`.
+  [Anzer & Heinzel (2005)](https://doi.org/10.1086/427817).
+  In their Equation (1), the neutral-helium term should read
+  `sigma_HeI * N_HeI`.
 
 ## Acknowledgements
 
